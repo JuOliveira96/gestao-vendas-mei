@@ -570,8 +570,15 @@ function loginScreen() {
   el.innerHTML = html`<div class="card"><h1>Gestão de Vendas</h1><p class="muted">Entre para acessar o seu painel.</p>
     <form id="lf"><label>E-mail<input type="email" name="email" required autocomplete="username"></label>
     <label>Senha<input type="password" name="password" required minlength="6" autocomplete="current-password"></label>
-    <div class="bar"><button class="btn primary" data-m="in">Entrar</button><button type="button" class="btn" data-m="up">Criar conta</button></div></form></div>`.s;
+    <div class="bar"><button class="btn primary" data-m="in">Entrar</button><button type="button" class="btn" data-m="up">Criar conta</button></div>
+    <p><button type="button" class="btn sm" data-m="re">Reenviar e-mail de confirmação</button></p></form></div>`.s;
   const f = $('#lf');
+  $('[data-m=re]', f).onclick = async () => {
+    const email = f.elements.email.value.trim();
+    if (!email) { toast('Digite o seu e-mail acima primeiro', 'err'); return; }
+    try { await db.resendConfirmation(email); toast('Enviamos um novo e-mail de confirmação. Abra o link mais recente.'); }
+    catch (e) { toast(e.message || 'Não foi possível reenviar', 'err'); }
+  };
   const go = async (mode) => {
     if (!f.reportValidity()) return;
     const { email, password } = Object.fromEntries(new FormData(f));
@@ -587,8 +594,21 @@ function loginScreen() {
   $('[data-m=up]', f).onclick = () => go('up');
 }
 
+// O Supabase devolve erros do link de e-mail no #hash (ex.: link expirado). Mostra em português e limpa a URL.
+function avisoDoLink() {
+  const h = new URLSearchParams(location.hash.replace(/^#/, ''));
+  if (!h.get('error_code') && !h.get('error')) return;
+  const msgs = {
+    otp_expired: 'O link do e-mail expirou ou já foi usado. Se você já confirmou, é só entrar. Se não, use "Reenviar e-mail de confirmação".',
+    access_denied: 'Não foi possível validar o link do e-mail. Tente entrar ou peça um novo link.',
+  };
+  toast(msgs[h.get('error_code')] || msgs[h.get('error')] || 'Não foi possível validar o link do e-mail.', 'err');
+  history.replaceState(null, '', location.pathname + location.search);
+}
+
 (async () => {
   try {
+    avisoDoLink();
     await db.init();
     const user = await db.currentUser();
     if (user) await boot(user); else loginScreen();

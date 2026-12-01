@@ -24,10 +24,17 @@ export async function signIn(email, password) {
   const { error } = await sb.auth.signInWithPassword({ email, password });
   if (error) throw error;
 }
+// O link do e-mail de confirmação volta para o endereço de onde o app foi aberto
+// (esse endereço precisa estar em Authentication > URL Configuration > Redirect URLs).
+const voltarPara = () => location.origin + location.pathname;
 export async function signUp(email, password) {
-  const { data, error } = await sb.auth.signUp({ email, password });
+  const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: voltarPara() } });
   if (error) throw error;
   return data;
+}
+export async function resendConfirmation(email) {
+  const { error } = await sb.auth.resend({ type: 'signup', email, options: { emailRedirectTo: voltarPara() } });
+  if (error) throw error;
 }
 export async function signOut() { if (!demo) await sb.auth.signOut(); }
 
