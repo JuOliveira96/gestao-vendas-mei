@@ -62,9 +62,12 @@ function demoRemove(t, pred) {
 }
 
 // ---------- CRUD ----------
+const SEM_CREATED_AT = new Set(['pedido_itens']); // tabelas sem a coluna created_at
 export async function list(t) {
   if (demo) return ls(t);
-  const { data, error } = await sb.from(t).select('*').order('created_at').limit(5000);
+  let q = sb.from(t).select('*');
+  if (!SEM_CREATED_AT.has(t)) q = q.order('created_at');
+  const { data, error } = await q.limit(5000);
   if (error) throw error;
   return data;
 }
