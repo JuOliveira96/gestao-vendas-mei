@@ -564,6 +564,17 @@ async function boot(user) {
   route();
 }
 
+// Traduz os erros mais comuns do Supabase Auth.
+function msgAuth(e) {
+  const m = String(e?.message || e || '').toLowerCase();
+  if (m.includes('rate limit')) return 'Muitos e-mails enviados em pouco tempo (limite do Supabase). Aguarde cerca de 1 hora e tente de novo.';
+  if (m.includes('invalid login')) return 'E-mail ou senha incorretos.';
+  if (m.includes('not confirmed')) return 'E-mail ainda não confirmado. Abra o link do e-mail ou use "Reenviar e-mail de confirmação".';
+  if (m.includes('already registered')) return 'Este e-mail já tem conta. Clique em Entrar.';
+  if (m.includes('password should be')) return 'A senha precisa ter pelo menos 6 caracteres.';
+  return e?.message || 'Não foi possível concluir. Tente novamente.';
+}
+
 function loginScreen() {
   const el = $('#login');
   el.hidden = false;
@@ -577,7 +588,7 @@ function loginScreen() {
     const email = f.elements.email.value.trim();
     if (!email) { toast('Digite o seu e-mail acima primeiro', 'err'); return; }
     try { await db.resendConfirmation(email); toast('Enviamos um novo e-mail de confirmação. Abra o link mais recente.'); }
-    catch (e) { toast(e.message || 'Não foi possível reenviar', 'err'); }
+    catch (e) { toast(msgAuth(e), 'err'); }
   };
   const go = async (mode) => {
     if (!f.reportValidity()) return;
@@ -588,7 +599,7 @@ function loginScreen() {
         if (!r.session) { toast('Conta criada. Confirme o e-mail e depois entre.'); return; }
       } else await db.signIn(email, password);
       location.reload();
-    } catch (e) { toast(e.message || 'Não foi possível entrar', 'err'); }
+    } catch (e) { toast(msgAuth(e), 'err'); }
   };
   f.onsubmit = (e) => { e.preventDefault(); go('in'); };
   $('[data-m=up]', f).onclick = () => go('up');
