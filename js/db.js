@@ -1,0 +1,100 @@
+// Camada de dados: Supabase (se configurado) ou localStorage (modo demonstração).
+import { CONFIG } from './config.js';
+
+export const demo = !CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_KEY;
+export const TABLES = [
+  'perfil_mei', 'checklist_mei', 'obrigacoes', 'fornecedores', 'produtos', 'clientes',
+  'pedidos', 'pedido_itens', 'comissoes', 'lancamentos', 'notas',
+];
+
+let sb = null;
+export async function init() {
+  if (demo) return;
+  const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
+  sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_KEY);
+}
+
+// ---------- autenticação ----------
+export async function currentUser() {
+  if (demo) return { email: 'demonstração' };
+  const { data } = await sb.auth.getSession();
+  return data.session?.user ?? null;
+}
+export async function signIn(email, password) {
+  const { error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) throw error;
+}
+export async function signUp(email, password) {
+  const { data, error } = await sb.auth.signUp({ email, password });
+  if (error) throw error;
+  return data;
+}
+export async function signOut() { if (!demo) await sb.auth.signOut(); }
+
+// ---------- demo (localStorage) ----------
+const ls = (t) => JSON.parse(localStorage.getItem('cv:' + t) || '[]');
+const put = (t, rows) => localStorage.setItem('cv:' + t, JSON.stringify(rows));
+// Emula o ON DELETE do banco: [tabela filha, coluna, 'delete' | 'null']
+const CASCADE = {
+  pedidos: [['pedido_itens', 'pedido_id', 'delete'], ['comissoes', 'pedido_id', 'delete']],
+  comissoes: [['lancamentos', 'comissao_id', 'delete'], ['notas', 'comissao_id', 'null']],
+  obrigacoes: [['lancamentos', 'obrigacao_id', 'delete']],
+  clientes: [['pedidos', 'cliente_id', 'null']],
+  fornecedores: [['produtos', 'fornecedor_id', 'null'], ['pedidos', 'fornecedor_id', 'null'], ['comissoes', 'fornecedor_id', 'null']],
+  produtos: [['pedido_itens', 'produto_id', 'null']],
+};
+function demoRemove(t, pred) {
+  const gone = ls(t).filter(pred);
+  put(t, ls(t).filter((r) => !pred(r)));
+  for (const g of gone) {
+    for (const [child, col, how] of CASCADE[t] || []) {
+      if (how === 'delete') demoRemove(child, (r) => r[col] === g.id);
+      else put(child, ls(child).map((r) => (r[col] === g.id ? { ...r, [col]: null } : r)));
+    }
+  }
+}
+
+// ---------- CRUD ----------
+export async function list(t) {
+  if (demo) return ls(t);
+  const { data, error } = await sb.from(t).select('*').order('created_at').limit(5000);
+  if (error) throw error;
+  return data;
+}
+export async function insert(t, row) {
+  if (demo) {
+    const r = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...row };
+    put(t, [...ls(t), r]);
+    return r;
+  }
+  const { data, error } = await sb.from(t).insert(row).select().single();
+  if (error) throw error;
+  return data;
+}
+export async function insertMany(t, rows) {
+  if (!rows.length) return;
+  if (demo) { for (const r of rows) await insert(t, r); return; }
+  const { error } = await sb.from(t).insert(rows);
+  if (error) throw error;
+}
+export async function update(t, id, patch) {
+  if (demo) {
+    let out;
+    put(t, ls(t).map((r) => (r.id === id ? (out = { ...r, ...patch }) : r)));
+    return out;
+  }
+  const { data, error } = await sb.from(t).update(patch).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+export async function remove(t, id) {
+  if (demo) return demoRemove(t, (r) => r.id === id);
+  const { error } = await sb.from(t).delete().eq('id', id);
+  if (error) throw error;
+}
+export async function removeWhere(t, col, val) {
+  if (demo) return demoRemove(t, (r) => r[col] === val);
+  const { error } = await sb.from(t).delete().eq(col, val);
+  if (error) throw error;
+}
+export function resetDemo() { TABLES.forEach((t) => localStorage.removeItem('cv:' + t)); localStorage.removeItem('cv:seeded'); }
