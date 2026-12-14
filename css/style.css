@@ -131,3 +131,15 @@ dialog::backdrop { background: rgba(20,30,22,.45); }
 th.ck, td.ck { width: 34px; }
 td.ck input, th.ck input { width: auto; }
 .x-msg { border: none; background: none; color: var(--red); font-size: 17px; line-height: 1; cursor: pointer; padding: 0 4px; vertical-align: middle; }
+
+/* Conteúdo da Callibra: importação, roteiros e carteira */
+.ok-box { background: #e6f1e4; border-color: #bcd8b6; color: #1f4a26; }
+.okt { color: var(--green); font-weight: 600; margin: 8px 0 0; }
+.lista { margin: 0; padding-left: 20px; }
+.lista li { margin: 4px 0; }
+.dica { background: #f3f6f1; border-radius: 8px; padding: 10px 12px; margin-top: 12px; font-size: 14px; }
+.roteiros { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+.roteiro { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.roteiro .bar { margin-bottom: 6px; }
+.roteiro pre { white-space: pre-wrap; font: inherit; font-size: 14px; margin: 0; }
+input[type=file] { width: 100%; }

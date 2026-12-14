@@ -65,13 +65,24 @@ function demoRemove(t, pred) {
 
 // ---------- CRUD ----------
 const SEM_CREATED_AT = new Set(['pedido_itens']); // tabelas sem a coluna created_at
+// O Supabase devolve no máximo 1.000 linhas por consulta: busca em páginas.
 export async function list(t) {
   if (demo) return ls(t);
-  let q = sb.from(t).select('*');
-  if (!SEM_CREATED_AT.has(t)) q = q.order('created_at');
-  const { data, error } = await q.limit(5000);
-  if (error) throw error;
-  return data;
+  const out = [], PAG = 1000;
+  for (let de = 0; ; de += PAG) {
+    let q = sb.from(t).select('*');
+    q = SEM_CREATED_AT.has(t) ? q.order('id') : q.order('created_at').order('id');
+    const { data, error } = await q.range(de, de + PAG - 1);
+    if (error) throw error;
+    out.push(...data);
+    if (data.length < PAG) return out;
+  }
+}
+// Confere se as colunas existem no banco (migrations ainda não rodadas).
+export async function temColunas(t, cols) {
+  if (demo) return true;
+  const { error } = await sb.from(t).select(cols.join(',')).limit(1);
+  return !error;
 }
 export async function insert(t, row) {
   if (demo) {
@@ -83,11 +94,21 @@ export async function insert(t, row) {
   if (error) throw error;
   return data;
 }
+// Insere em lotes e devolve as linhas gravadas (com id), na mesma ordem.
 export async function insertMany(t, rows) {
-  if (!rows.length) return;
-  if (demo) { for (const r of rows) await insert(t, r); return; }
-  const { error } = await sb.from(t).insert(rows);
-  if (error) throw error;
+  if (!rows.length) return [];
+  if (demo) {
+    const novas = rows.map((row) => ({ id: crypto.randomUUID(), created_at: new Date().toISOString(), ...row }));
+    put(t, [...ls(t), ...novas]);
+    return novas;
+  }
+  const out = [];
+  for (let i = 0; i < rows.length; i += 500) {
+    const { data, error } = await sb.from(t).insert(rows.slice(i, i + 500)).select();
+    if (error) throw error;
+    out.push(...data);
+  }
+  return out;
 }
 export async function update(t, id, patch) {
   if (demo) {

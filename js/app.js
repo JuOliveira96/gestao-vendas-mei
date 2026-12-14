@@ -1,6 +1,8 @@
 import * as db from './db.js';
 import { seedDemo } from './demo.js';
 import { html, raw, brl, fdate, today, iso, addDays, round2, sum, toast } from './ui.js';
+import { CATEGORIAS, CATALOGO, SEGMENTOS, ORDENS, STATUS, ROTEIROS, OBJECOES, CADENCIA, QUALIFICACAO, PRINCIPIOS } from './catalogo.js';
+import * as imp from './importar.js';
 
 // ============================================================
 // Estado e utilitários
@@ -66,9 +68,18 @@ function limiteAno(ano) {
   return anual;
 }
 
+// Comissão: % do valor vendido ou, se o fornecedor paga sobre o lucro, % do lucro (receita − custos).
+// Venda com prejuízo não gera comissão (fica para revisão com o fornecedor).
+const CUSTOS = ['custo_produtos', 'impostos', 'frete', 'outros_custos'];
+const custosPedido = (p) => CUSTOS.reduce((a, k) => a + (Number(p[k]) || 0), 0);
+const sobreLucro = (fid) => byId('fornecedores', fid)?.comissao_base === 'lucro';
+const lucroPedido = (p) => round2((Number(p.total) || 0) - custosPedido(p));
+const baseComissao = (p) => (sobreLucro(p.fornecedor_id) ? Math.max(lucroPedido(p), 0) : Number(p.total) || 0);
+const valorComissao = (p) => round2((baseComissao(p) * (Number(p.comissao_pct) || 0)) / 100);
+
 async function syncComissao(p) {
   const ex = S.comissoes.find((c) => c.pedido_id === p.id) || (await db.list('comissoes')).find((c) => c.pedido_id === p.id);
-  const valor = round2((Number(p.total) * Number(p.comissao_pct)) / 100);
+  const valor = valorComissao(p);
   if (FECHADAS.includes(p.etapa)) {
     if (ex) {
       if (ex.status !== 'recebida') await db.update('comissoes', ex.id, { valor, fornecedor_id: p.fornecedor_id });
@@ -147,6 +158,12 @@ function openForm({ title, fields, values = {}, note, onSave, onDelete, extraHtm
 const UFS = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
 const opt = (t, k = 'nome') => () => S[t].map((r) => [r.id, r[k]]);
 const badge = (txt, c = '') => html`<span class="badge ${c}">${txt}</span>`;
+const ORDEM_NOME = Object.fromEntries(ORDENS.map(([k, l]) => [k, l]));
+const RANK_ORDEM = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, P: 6 };
+// Margem do produto: (preço − custo − imposto) / preço.
+const margemProduto = (r) => (Number(r.preco) > 0 && r.custo != null ? (Number(r.preco) - Number(r.custo) - (Number(r.preco) * (Number(r.imposto_pct) || 0)) / 100) / Number(r.preco) : null);
+// Campos de colunas novas somem do formulário enquanto o SQL não for rodado no banco.
+const campos = (fs) => (U.faltaColunas ? fs.filter((f) => !f.novo) : fs);
 
 const CFG = {
   clientes: {
@@ -156,14 +173,25 @@ const CFG = {
       { k: 'tipo', l: 'Tipo', t: 'select', req: true, def: 'PJ', opts: [['PJ', 'Pessoa jurídica'], ['PF', 'Pessoa física']] },
       { k: 'documento', l: 'CPF / CNPJ' }, { k: 'contato', l: 'Pessoa de contato' }, { k: 'telefone', l: 'Telefone / WhatsApp' },
       { k: 'email', l: 'E-mail' }, { k: 'cidade', l: 'Cidade' }, { k: 'uf', l: 'UF', t: 'select', opts: UFS.map((u) => [u, u]) },
-      { k: 'segmento', l: 'Segmento', list: ['Produtor rural', 'Cooperativa', 'Armazém/Silo', 'Indústria', 'Revenda', 'Laboratório'] },
-      { k: 'observacoes', l: 'Observações', t: 'textarea', w: 1 },
+      { k: 'segmento', l: 'Segmento', list: SEGMENTOS.map((s) => s[0]) },
+      { k: 'ordem', l: 'Ordem de abordagem', t: 'select', opts: ORDENS.map(([k, l]) => [k, l]), novo: 1 },
+      { k: 'status_comercial', l: 'Status comercial', t: 'select', opts: STATUS.map(([k]) => [k, k]), novo: 1 },
+      { k: 'nao_contatar', l: 'Não contatar (pediu para não receber contato)', t: 'checkbox', w: 1, novo: 1 },
+      { k: 'observacoes', l: 'Observações', t: 'textarea', rows: 5, w: 1 },
     ],
+    extra: (r) => {
+      const seg = SEGMENTOS.find((s) => s[0] === r?.segmento);
+      return html`${seg ? html`<div class="dica"><b>${seg[0]}</b>: ofertar ${seg[1].toLowerCase()} (complementos: ${seg[2].toLowerCase()}). Pergunta de abertura: <i>${seg[3]}</i> Setor a procurar: ${seg[4]}.</div>` : ''}
+      ${r?.canais?.length ? html`<div class="items"><h3>Canais de contato do CRM (${r.canais.length})</h3><div class="tw"><table><thead><tr><th>ID</th><th>Ordem</th><th>Tipo</th><th>Contato</th><th>Setor</th><th>Situação</th></tr></thead><tbody>
+        ${r.canais.map((c) => html`<tr><td><small>${c.id}</small></td><td>${c.ordem}</td><td>${c.tipo}</td><td><small>${c.contato}</small></td><td><small>${c.setor || ''}</small></td><td>${badge(c.status, c.status === 'Não contatar' ? 'r' : c.status === 'Contato iniciado' ? 'g' : '')}</td></tr>`)}</tbody></table></div>
+        <p><small>Um canal não é uma empresa: confira se os contatos são da mesma unidade e não aborde vários em paralelo.</small></p></div>` : ''}`;
+    },
     cols: [
       { l: 'Cliente', v: (r) => html`<b>${r.nome}</b><br><small>${r.segmento || ''}</small>` },
       { l: 'Local', v: (r) => [r.cidade, r.uf].filter(Boolean).join(' / ') || '—' },
-      { l: 'Contato', v: (r) => html`${r.contato || ''}<br><small>${r.telefone || ''}</small>` },
-      { l: 'Mensagem inicial', v: (r) => { const m = msgsIniciais(r.id); return m.length ? badge(`enviada ${fdate(m[0].enviado_em)}`, 'g') : badge('falta enviar', 'y'); } },
+      { l: 'Contato', v: (r) => html`${r.contato || ''}<br><small>${r.telefone || r.email || ''}</small>` },
+      { l: 'Abordagem', v: (r) => (r.ordem || r.status_comercial ? html`${r.ordem ? badge(ORDEM_NOME[r.ordem] || r.ordem, r.ordem === 'P' ? 'y' : 'b') : ''}<br><small>${r.status_comercial || ''}${r.canais?.length > 1 ? ` · ${r.canais.length} canais` : ''}</small>` : '—') },
+      { l: 'Mensagem inicial', v: (r) => { if (r.nao_contatar) return badge('não contatar', 'r'); const m = msgsIniciais(r.id); return m.length ? badge(`enviada ${fdate(m[0].enviado_em)}`, 'g') : badge('falta enviar', 'y'); } },
       { l: 'Pedidos', cls: 'r', v: (r) => { const ps = S.pedidos.filter((p) => p.cliente_id === r.id && FECHADAS.includes(p.etapa)); return html`${S.pedidos.filter((p) => p.cliente_id === r.id).length} <small>(${brl(sum(ps, 'total'))} fechado)</small>`; } },
     ],
   },
@@ -173,13 +201,14 @@ const CFG = {
       { k: 'nome', l: 'Nome / Razão social', req: true, w: 1 }, { k: 'cnpj', l: 'CNPJ' }, { k: 'contato', l: 'Pessoa de contato' },
       { k: 'telefone', l: 'Telefone' }, { k: 'email', l: 'E-mail' },
       { k: 'comissao_padrao', l: 'Comissão padrão (%)', t: 'number', req: true, def: 5 },
+      { k: 'comissao_base', l: 'A comissão é calculada sobre', t: 'select', req: true, def: 'venda', opts: [['venda', 'o valor vendido'], ['lucro', 'o lucro da venda (receita − custos)']], novo: 1 },
       { k: 'prazo_pagamento_dias', l: 'Prazo de pagamento da comissão (dias)', t: 'number', req: true, def: 30 },
       { k: 'observacoes', l: 'Observações (regras do contrato, território…)', t: 'textarea', w: 1 },
     ],
     cols: [
       { l: 'Fornecedor', v: (r) => html`<b>${r.nome}</b><br><small>${r.cnpj || ''}</small>` },
       { l: 'Contato', v: (r) => html`${r.contato || ''}<br><small>${r.telefone || r.email || ''}</small>` },
-      { l: 'Comissão', cls: 'r', v: (r) => `${r.comissao_padrao}%` },
+      { l: 'Comissão', cls: 'r', v: (r) => `${r.comissao_padrao}% ${r.comissao_base === 'lucro' ? 'do lucro' : 'da venda'}` },
       { l: 'Prazo', cls: 'r', v: (r) => `${r.prazo_pagamento_dias} dias` },
       { l: 'Produtos', cls: 'r', v: (r) => S.produtos.filter((p) => p.fornecedor_id === r.id).length },
     ],
@@ -189,16 +218,22 @@ const CFG = {
     fields: () => [
       { k: 'nome', l: 'Produto', req: true, w: 1 }, { k: 'sku', l: 'Código / SKU' },
       { k: 'fornecedor_id', l: 'Fornecedor', t: 'select', req: true, opts: opt('fornecedores') },
-      { k: 'categoria', l: 'Categoria', list: ['Peneiras', 'Balanças', 'Medidores de umidade', 'Calados/amostradores', 'Divisores de amostra', 'Kits de classificação', 'Outros'] },
+      { k: 'categoria', l: 'Categoria', list: CATEGORIAS },
       { k: 'unidade', l: 'Unidade', req: true, def: 'un' }, { k: 'preco', l: 'Preço de venda (R$)', t: 'money', req: true, def: 0 },
+      { k: 'custo', l: 'Preço de custo (R$)', t: 'money', novo: 1 }, { k: 'imposto_pct', l: 'Imposto sobre a venda (%)', t: 'number', novo: 1 },
       { k: 'ativo', l: 'Produto ativo (aparece nos pedidos)', t: 'checkbox', def: true, w: 1 },
+      { k: 'descricao', l: 'Descrição técnica (catálogo)', t: 'textarea', w: 1, novo: 1 },
       { k: 'observacoes', l: 'Observações', t: 'textarea', w: 1 },
     ],
     cols: [
-      { l: 'Produto', v: (r) => html`<b>${r.nome}</b><br><small>${r.sku || ''}</small>` },
+      { l: 'Produto', v: (r) => html`<b>${r.nome}</b><br><small>${r.descricao ? r.descricao.slice(0, 90) + (r.descricao.length > 90 ? '…' : '') : r.sku || ''}</small>` },
       { l: 'Fornecedor', v: (r) => nome('fornecedores', r.fornecedor_id) }, { l: 'Categoria', v: (r) => r.categoria || '—' },
-      { l: 'Preço', cls: 'r', v: (r) => brl(r.preco) }, { l: '', v: (r) => (r.ativo ? '' : badge('inativo')) },
+      { l: 'Preço', cls: 'r', v: (r) => (Number(r.preco) ? brl(r.preco) : html`<small>sob consulta</small>`) },
+      { l: 'Custo', cls: 'r', v: (r) => (r.custo ? brl(r.custo) : '—') },
+      { l: 'Margem', cls: 'r', v: (r) => { const m = margemProduto(r); return m == null ? '—' : html`<span class="${m < 0.2 ? 'neg' : ''}">${(m * 100).toFixed(0)}%</span>`; } },
+      { l: '', v: (r) => (r.ativo ? '' : badge('inativo')) },
     ],
+    sort: (a, b) => (a.categoria || 'ZZ').localeCompare(b.categoria || 'ZZ', 'pt-BR') || a.nome.localeCompare(b.nome, 'pt-BR'),
   },
   lancamentos: {
     nome: 'lançamento', add: 'Novo lançamento', empty: 'Nenhum lançamento neste mês.',
@@ -259,7 +294,7 @@ function tableHtml(key, rows) {
 function openEntity(t, id) {
   const c = CFG[t], row = id ? byId(t, id) : null;
   openForm({
-    title: (row ? 'Editar ' : 'Novo(a) ') + c.nome, fields: c.fields(), values: row || c.defaults?.() || {},
+    title: (row ? 'Editar ' : 'Novo(a) ') + c.nome, fields: campos(c.fields()), values: row || c.defaults?.() || {}, extraHtml: c.extra?.(row) || '',
     onSave: (v) => mutate(async () => {
       const saved = row ? await db.update(t, row.id, v) : await db.insert(t, clean(v));
       await c.after?.(saved);
@@ -374,11 +409,13 @@ function mei() {
 // Funil de vendas / pedidos
 // ============================================================
 const PEDIDO_FIELDS = () => [
-  { k: 'cliente_id', l: 'Cliente', t: 'select', req: true, opts: opt('clientes'), w: 1 },
+  { k: 'cliente_id', l: 'Cliente', t: 'select', req: true, opts: () => [...S.clientes].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).map((c) => [c.id, c.cidade ? `${c.nome} (${c.cidade}${c.uf ? '/' + c.uf : ''})` : c.nome]), w: 1 },
   { k: 'fornecedor_id', l: 'Fornecedor', t: 'select', req: true, opts: opt('fornecedores') },
   { k: 'etapa', l: 'Etapa', t: 'select', req: true, def: 'lead', opts: ETAPAS },
   { k: 'data', l: 'Data do pedido', t: 'date', req: true, def: today() },
   { k: 'comissao_pct', l: 'Comissão (%)', t: 'number', req: true, def: 0 },
+  { k: 'custo_produtos', l: 'Custo dos produtos (R$)', t: 'money', def: 0, novo: 1 }, { k: 'impostos', l: 'Impostos (R$)', t: 'money', def: 0, novo: 1 },
+  { k: 'frete', l: 'Frete (R$)', t: 'money', def: 0, novo: 1 }, { k: 'outros_custos', l: 'Outros custos (R$)', t: 'money', def: 0, novo: 1 },
   { k: 'proxima_acao_data', l: 'Próxima ação em', t: 'date' }, { k: 'proxima_acao_texto', l: 'O que fazer' },
   { k: 'motivo_perda', l: 'Motivo da perda (se perdido)', w: 1 }, { k: 'observacoes', l: 'Observações', t: 'textarea', w: 1 },
 ];
@@ -392,18 +429,36 @@ function openPedido(id) {
   const row = id ? byId('pedidos', id) : null;
   const itens = row ? S.pedido_itens.filter((i) => i.pedido_id === row.id) : [];
   openForm({
-    title: row ? 'Editar pedido' : 'Novo pedido', fields: PEDIDO_FIELDS(), values: row || {},
-    extraHtml: html`<div class="items"><h3>Itens</h3><div id="items">${(itens.length ? itens : [{}]).map(itemRow)}</div><button type="button" class="btn sm" data-d="add">+ Item</button><div class="total">Total: <b id="tot"></b> · Comissão: <b id="com"></b></div></div>`,
+    title: row ? 'Editar pedido' : 'Novo pedido', fields: campos(PEDIDO_FIELDS()), values: row || {},
+    note: U.faltaColunas ? '' : 'Custo dos produtos e impostos são preenchidos pelos produtos (custo e % de imposto cadastrados) até você digitar outro valor.',
+    extraHtml: html`<div class="items"><h3>Itens</h3><div id="items">${(itens.length ? itens : [{}]).map(itemRow)}</div><button type="button" class="btn sm" data-d="add">+ Item</button><div class="total">Total: <b id="tot"></b><span id="lucroBox"> · Lucro: <b id="luc"></b></span> · Comissão: <b id="com"></b> <small id="comBase"></small></div></div>`,
     onDelete: row ? () => mutate(() => db.remove('pedidos', row.id)) : null,
     onReady: (form) => {
+      const el = form.elements, temCustos = !!el.custo_produtos;
+      // Custo e imposto vêm dos produtos até o usuário digitar outro valor no campo.
+      const manual = new Set(row ? ['custo_produtos', 'impostos'].filter((k) => Number(row[k]) > 0) : []);
       const calc = () => {
-        let tot = 0;
-        $$('.item', form).forEach((r) => { const s = (Number($('[data-k=quantidade]', r).value) || 0) * (Number($('[data-k=preco_unit]', r).value) || 0); tot += s; $('.sub', r).textContent = brl(s); });
+        let tot = 0, custo = 0, imposto = 0;
+        $$('.item', form).forEach((r) => {
+          const q = Number($('[data-k=quantidade]', r).value) || 0, pu = Number($('[data-k=preco_unit]', r).value) || 0, pr = byId('produtos', $('[data-k=produto_id]', r).value);
+          tot += q * pu; $('.sub', r).textContent = brl(q * pu);
+          if (pr) { custo += q * (Number(pr.custo) || 0); imposto += (q * pu * (Number(pr.imposto_pct) || 0)) / 100; }
+        });
+        if (temCustos) {
+          if (!manual.has('custo_produtos')) el.custo_produtos.value = round2(custo);
+          if (!manual.has('impostos')) el.impostos.value = round2(imposto);
+        }
+        const p = { total: tot, fornecedor_id: el.fornecedor_id.value, comissao_pct: el.comissao_pct.value, ...(temCustos ? Object.fromEntries(CUSTOS.map((k) => [k, el[k].value])) : {}) };
+        const lucro = sobreLucro(p.fornecedor_id) || temCustos;
         $('#tot', form).textContent = brl(tot);
-        $('#com', form).textContent = brl((tot * (Number(form.elements.comissao_pct.value) || 0)) / 100);
+        $('#lucroBox', form).hidden = !lucro;
+        $('#luc', form).textContent = brl(lucroPedido(p));
+        $('#luc', form).className = lucroPedido(p) < 0 ? 'neg' : '';
+        $('#com', form).textContent = brl(valorComissao(p));
+        $('#comBase', form).textContent = sobreLucro(p.fornecedor_id) ? `(${p.comissao_pct || 0}% do lucro${lucroPedido(p) < 0 ? ': venda com prejuízo, sem comissão' : ''})` : `(${p.comissao_pct || 0}% da venda)`;
         return tot;
       };
-      form.addEventListener('input', calc);
+      form.addEventListener('input', (e) => { if (CUSTOS.includes(e.target.name)) manual.add(e.target.name); calc(); });
       form.addEventListener('change', (e) => {
         if (e.target.name === 'fornecedor_id' && e.target.value) form.elements.comissao_pct.value = byId('fornecedores', e.target.value)?.comissao_padrao ?? 0;
         if (e.target.dataset.k === 'produto_id') {
@@ -427,6 +482,7 @@ function openPedido(id) {
       const total = round2(items.reduce((a, i) => a + i.quantidade * i.preco_unit, 0));
       return mutate(async () => {
         const data = { ...v, total };
+        CUSTOS.forEach((k) => { if (k in data) data[k] = round2(data[k]); }); // vazio vira 0
         const p = row ? await db.update('pedidos', row.id, data) : await db.insert('pedidos', clean(data));
         await db.removeWhere('pedido_itens', 'pedido_id', p.id);
         await db.insertMany('pedido_itens', items.map((i) => ({ ...i, pedido_id: p.id })));
@@ -491,7 +547,7 @@ function comissoes() {
   <div class="card"><div class="bar">${[['abertas', 'Em aberto'], ['recebidas', 'Recebidas'], ['todas', 'Todas']].map(([k, l]) => html`<button class="chip ${f === k ? 'on' : ''}" data-act="comFiltro" data-f="${k}">${l}</button>`)}</div>
   ${rows.length ? html`<div class="tw"><table><thead><tr><th>Cliente / Fornecedor</th><th class="r">Comissão</th><th>Previsão</th><th>Situação</th><th></th></tr></thead><tbody>
     ${rows.map((c) => { const ped = byId('pedidos', c.pedido_id); return html`<tr data-act="edit" data-t="comissoes" data-id="${c.id}">
-      <td><b>${nome('clientes', ped?.cliente_id)}</b><br><small>${nome('fornecedores', c.fornecedor_id)} · pedido de ${brl(ped?.total)} a ${ped?.comissao_pct}%</small></td><td class="r"><b>${brl(c.valor)}</b></td>
+      <td><b>${nome('clientes', ped?.cliente_id)}</b><br><small>${nome('fornecedores', c.fornecedor_id)} · ${ped && sobreLucro(ped.fornecedor_id) ? `lucro de ${brl(lucroPedido(ped))} (venda de ${brl(ped.total)}) a ${ped.comissao_pct}%` : `pedido de ${brl(ped?.total)} a ${ped?.comissao_pct}%`}</small></td><td class="r"><b>${brl(c.valor)}</b></td>
       <td>${c.status === 'recebida' ? fdate(c.recebido_em) : html`${fdate(c.vencimento)} ${c.vencimento && c.vencimento < hoje ? badge('atrasada', 'r') : ''}`}</td>
       <td>${c.status === 'prevista' ? badge('prevista', 'y') : c.status === 'a_receber' ? badge('cobrada / a receber', 'b') : badge('recebida', 'g')}</td>
       <td class="r">${c.status === 'prevista' ? html`<button class="btn sm" data-act="comStatus" data-id="${c.id}" data-to="a_receber">Nota emitida / cobrar</button>` : ''}
@@ -503,9 +559,9 @@ function comissoes() {
 // Mensagem inicial aos clientes (WhatsApp e e-mail)
 // ============================================================
 const MODELO_PADRAO = {
-  texto_whatsapp: '{saudacao}, tudo bem? Aqui é {meu_nome}, represento a Callibra, que trabalha com equipamentos e materiais para classificação de grãos.\n\nGostaria de apresentar a linha para a {empresa}. Posso te enviar o catálogo?',
-  assunto: 'Equipamentos e materiais para classificação de grãos - Callibra',
-  texto_email: '{saudacao}, tudo bem?\n\nMeu nome é {meu_nome} e represento a Callibra, que trabalha com equipamentos e materiais para classificação de grãos.\n\nGostaria de apresentar a linha para a {empresa}. Posso enviar o catálogo e uma proposta?\n\nFico à disposição.\n\n{meu_nome}',
+  texto_whatsapp: '{saudacao}! Aqui é {meu_nome}, da Callibra Paraná, em Cascavel. Trabalho com equipamentos para amostragem, classificação de grãos e controle de qualidade.\n\nVocês utilizam esse tipo de equipamento na {empresa}? Posso entender o que usam hoje para indicar opções adequadas?',
+  assunto: 'Equipamentos para classificação de grãos — Callibra Paraná',
+  texto_email: '{saudacao}, tudo bem?\n\nSou {meu_nome}, da Callibra Paraná, em Cascavel. Atendemos empresas que utilizam equipamentos de amostragem, classificação e controle de qualidade de grãos e sementes.\n\nGostaria de confirmar se a {empresa} atende à aquisição desse tipo de material. Caso positivo, posso encaminhar uma apresentação direcionada à rotina da unidade. Caso não seja o setor responsável, agradeço uma orientação de contato.\n\nAtenciosamente,\n{meu_nome} | Callibra Paraná',
 };
 const CANAL_NOME = { whatsapp: 'WhatsApp', email: 'E-mail' };
 U.msgFiltro = 'faltam';
@@ -614,9 +670,11 @@ ACT.editarModelo = () => {
 
 function mensagensPg() {
   const m = modelo();
-  const cli = [...S.clientes].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const todos = ordenarClientes(S.clientes);
+  const cli = filtrarOrdem(todos);
   const enviado = (c) => msgsIniciais(c.id).length > 0;
-  const faltam = cli.filter((c) => !enviado(c));
+  const bloqueados = cli.filter((c) => c.nao_contatar);
+  const faltam = cli.filter((c) => !c.nao_contatar && !enviado(c));
   const semContato = faltam.filter((c) => !waNumero(c.telefone) && !emailDe(c.email));
   const f = U.msgFiltro;
   const rows = f === 'faltam' ? faltam : f === 'enviadas' ? cli.filter(enviado) : cli;
@@ -624,6 +682,7 @@ function mensagensPg() {
   [...U.sel].forEach((id) => { if (!ids.has(id)) U.sel.delete(id); });
   const cel = (c, canal) => {
     const x = msgsIniciais(c.id, canal)[0];
+    if (!x && c.nao_contatar) return badge('não contatar', 'r');
     if (x) return html`${badge(`${x.origem === 'manual' ? 'feito à mão' : 'enviado'} ${fdate(x.enviado_em)}`, 'g')}<button class="x-msg" data-act="desfazerMsg" data-id="${x.id}" title="Desfazer o registro">×</button>`;
     if (canal === 'whatsapp') {
       const n = waNumero(c.telefone);
@@ -638,8 +697,8 @@ function mensagensPg() {
   ${U.faltaTabela ? html`<div class="card alerta"><b>Falta criar as tabelas de mensagens no banco.</b> Abra o SQL Editor do Supabase e rode o arquivo <code>supabase/2026-12-14-mensagens.sql</code>. Até lá, nenhum envio fica registrado.</div>` : ''}
   ${precisaNome ? html`<div class="card alerta">O texto usa <code>{meu_nome}</code>, mas o seu nome não está preenchido. Preencha em <a href="#/mei">MEI › Dados do MEI</a>.</div>` : ''}
   <div class="cards">
-    <div class="card kpi"><div class="l">Clientes cadastrados</div><div class="v">${cli.length}</div></div>
-    <div class="card kpi"><div class="l">Já receberam</div><div class="v pos">${cli.length - faltam.length}</div></div>
+    <div class="card kpi"><div class="l">Clientes${U.ordemF !== 'todas' ? ' nesta ordem' : ' cadastrados'}</div><div class="v">${cli.length}</div>${bloqueados.length ? html`<div class="s">${bloqueados.length} pediram para não ser contatados</div>` : ''}</div>
+    <div class="card kpi"><div class="l">Já receberam</div><div class="v pos">${cli.filter(enviado).length}</div></div>
     <div class="card kpi"><div class="l">Falta enviar</div><div class="v">${faltam.length}</div>${semContato.length ? html`<div class="s">${semContato.length} sem telefone nem e-mail</div>` : ''}</div>
   </div>
   <div class="card"><div class="bar"><h2 style="margin:0">Texto que vai ser enviado</h2>${ex ? html`<small>exemplo para ${ex.nome}</small>` : ''}</div>
@@ -649,13 +708,201 @@ function mensagensPg() {
       <input data-filter placeholder="Buscar…"><span class="sp"></span>
       <small>E-mail abre no</small>${[['gmail', 'Gmail'], ['programa', 'programa de e-mail']].map(([k, l]) => html`<button class="chip ${U.emailApp === k ? 'on' : ''}" data-act="emailApp" data-f="${k}">${l}</button>`)}
     </div>
-    <div class="bar"><span id="selN">${U.sel.size} selecionado(s)</span><button class="btn sm" data-act="jaEnvieiSel">Marcar selecionados como já enviados</button></div>
+    <div class="bar"><small>Ordem de abordagem</small>${chipsOrdem(todos)}</div>
+    <div class="bar"><span id="selN">${U.sel.size} selecionado(s)</span><button class="btn sm" data-act="jaEnvieiSel">Marcar selecionados como já enviados</button>
+      <span class="sp"></span><small>Pelo manual, o WhatsApp comercial só depois de autorização: comece por e-mail ou ligação (veja <a href="#/roteiros">Roteiros</a>).</small></div>
     ${rows.length ? html`<div class="tw"><table><thead><tr><th class="ck"><input type="checkbox" data-change="selTodos" title="Selecionar todos da lista"></th><th>Cliente</th><th>WhatsApp</th><th>E-mail</th><th></th></tr></thead><tbody>
     ${rows.map((c) => html`<tr><td class="ck"><input type="checkbox" data-change="selMsg" data-id="${c.id}" ${U.sel.has(c.id) ? 'checked' : ''}></td>
       <td><b>${c.nome}</b><br><small>${[c.contato, [c.cidade, c.uf].filter(Boolean).join('/'), c.segmento].filter(Boolean).join(' · ')}</small></td>
       <td>${cel(c, 'whatsapp')}<br><small>${c.telefone || ''}</small></td><td>${cel(c, 'email')}<br><small>${c.email || ''}</small></td>
-      <td class="r">${enviado(c) && msgsIniciais(c.id, 'whatsapp').length && msgsIniciais(c.id, 'email').length ? '' : html`<button class="btn sm" data-act="jaEnviei" data-id="${c.id}">Já enviei</button>`}</td></tr>`)}</tbody></table></div>`
+      <td class="r">${c.nao_contatar || (enviado(c) && msgsIniciais(c.id, 'whatsapp').length) && msgsIniciais(c.id, 'email').length ? '' : html`<button class="btn sm" data-act="jaEnviei" data-id="${c.id}">Já enviei</button>`}</td></tr>`)}</tbody></table></div>`
     : html`<p class="empty">${f === 'faltam' ? (cli.length ? 'Todos os clientes já receberam a mensagem inicial.' : html`Nenhum cliente cadastrado. Cadastre em <a href="#/clientes">Clientes</a>.`) : 'Nenhum envio registrado ainda.'}</p>`}</div>`;
+}
+
+// ============================================================
+// Clientes: carteira por ordem de abordagem
+// ============================================================
+U.ordemF = 'todas';
+// Pelo manual: dentro de cada ordem, Paraná primeiro; depois os demais estados.
+const ordenarClientes = (rows) => [...rows].sort((a, b) => (RANK_ORDEM[a.ordem] || 9) - (RANK_ORDEM[b.ordem] || 9) || (a.uf === 'PR' ? 0 : 1) - (b.uf === 'PR' ? 0 : 1) || a.nome.localeCompare(b.nome, 'pt-BR'));
+const ORDEM_FILTROS = [['todas', 'Todas', () => true], ['fila', 'Fila inicial (1 a 4)', (c) => ['1', '2', '3', '4'].includes(c.ordem)], ...ORDENS.map(([k, l]) => [k, l, (c) => c.ordem === k]), ['sem', 'Sem ordem', (c) => !c.ordem]];
+const filtrarOrdem = (rows) => rows.filter((ORDEM_FILTROS.find((f) => f[0] === U.ordemF) || ORDEM_FILTROS[0])[2]);
+const chipsOrdem = (rows) => ORDEM_FILTROS.map(([k, l, f]) => { const n = rows.filter(f).length; return n || k === 'todas' || k === U.ordemF ? html`<button class="chip ${U.ordemF === k ? 'on' : ''}" data-act="ordemF" data-f="${k}">${l} (${n})</button>` : ''; });
+ACT.ordemF = (el) => { U.ordemF = el.dataset.f; route(); };
+function clientesPg() {
+  const todos = ordenarClientes(S.clientes);
+  return html`<div class="head"><div><h1>Clientes</h1><p>Quem compra de você. A carteira do CRM entra pela tela <a href="#/importar">Importar</a>.</p></div></div>
+  ${todos.some((c) => c.ordem) ? html`<div class="bar" style="margin-bottom:12px"><small>Ordem de abordagem</small>${chipsOrdem(todos)}</div>` : ''}
+  ${tableHtml('clientes', filtrarOrdem(todos))}`;
+}
+
+// ============================================================
+// Roteiros (manual de operação comercial)
+// ============================================================
+const comMeuNome = (t) => t.replace(/\{meu_nome\}/g, meuNome() || '[seu nome]');
+ACT.copiar = async (el) => {
+  try { await navigator.clipboard.writeText(comMeuNome(ROTEIROS[Number(el.dataset.i)][1])); toast('Texto copiado'); }
+  catch { toast('Não foi possível copiar. Selecione o texto e copie à mão.', 'err'); }
+};
+function roteirosPg() {
+  const porOrdem = (k) => S.clientes.filter((c) => c.ordem === k).length;
+  const porSeg = (s) => S.clientes.filter((c) => c.segmento === s).length;
+  const tabela = (cab, rows) => html`<div class="tw"><table><thead><tr>${cab.map((c) => html`<th>${c}</th>`)}</tr></thead><tbody>${rows.map((r) => html`<tr>${r.map((c) => html`<td>${c}</td>`)}</tr>`)}</tbody></table></div>`;
+  return html`<div class="head"><div><h1>Roteiros</h1><p>Manual de operação comercial da Callibra Paraná: como abordar, o que dizer e o que registrar.</p></div></div>
+  <div class="card"><h2>Princípios da operação</h2><ul class="lista">${PRINCIPIOS.map((p) => html`<li>${p}</li>`)}</ul></div>
+  <div class="two">
+    <div class="card"><h2>Ordem de abordagem</h2>${tabela(['Ordem', 'Clientes', 'Como abordar'], ORDENS.map(([k, l, d]) => [html`<b>${l}</b>`, porOrdem(k), d]))}
+      <p><small>Dentro de cada ordem: Paraná primeiro, depois os demais estados. Um canal não é uma empresa: não aborde vários números da mesma unidade em paralelo.</small></p></div>
+    <div class="card"><h2>Status comercial</h2>${tabela(['Status', 'Quando usar'], STATUS.map(([k, d]) => [html`<b>${k}</b>`, d]))}</div>
+  </div>
+  <div class="card"><h2>Mensagens e roteiros de contato</h2><p><small>Copie e personalize. Os campos entre colchetes precisam ser preenchidos. Não invente nome, histórico de contato, exclusividade, descontos ou prazos.</small></p>
+    <div class="roteiros">${ROTEIROS.map(([t, x], i) => html`<div class="roteiro"><div class="bar"><b>${t}</b><span class="sp"></span><button class="btn sm" data-act="copiar" data-i="${i}">Copiar</button></div><pre>${comMeuNome(x)}</pre></div>`)}</div></div>
+  <div class="two">
+    <div class="card"><h2>Objeções</h2>${tabela(['O cliente diz', 'Resposta sugerida'], OBJECOES.map(([a, b]) => [html`<b>${a}</b>`, b]))}</div>
+    <div class="card"><h2>Cadência de retorno</h2>${tabela(['Momento', 'Ação'], CADENCIA.map(([a, b]) => [html`<b>${a}</b>`, b]))}
+      <p><small>Use dias úteis, ajuste à preferência do cliente e encerre quando não houver interesse.</small></p>
+      <h2 style="margin-top:16px">Ficha mínima de qualificação</h2>${tabela(['Informação', 'O que registrar'], QUALIFICACAO.map(([a, b]) => [html`<b>${a}</b>`, b]))}
+      <p><small>Antes da proposta: confirmar modelo, quantidade, preço aprovado, disponibilidade, impostos, frete, prazo, pagamento, validade e garantia com a Callibra.</small></p></div>
+  </div>
+  <div class="card"><h2>O que oferecer por segmento</h2><p><small>Hipóteses a confirmar com o cliente, não catálogo vigente. UBS = unidade de beneficiamento de sementes.</small></p>
+    ${tabela(['Segmento', 'Clientes', 'Famílias a explorar', 'Complementos', 'Pergunta de abertura', 'Setor a procurar'], SEGMENTOS.map(([s, a, b, q, st]) => [html`<b>${s}</b>`, porSeg(s), a, b, html`<i>${q}</i>`, st]))}</div>`;
+}
+
+// ============================================================
+// Importar planilhas da Callibra (CRM e tabela de preços)
+// ============================================================
+U.impCRM = null; U.impTab = null; U.impMsg = '';
+const OBS_CALLIBRA = 'Comissão de 30% sobre o lucro de cada venda (receita − custo dos produtos − impostos − frete − outros custos). Os outros 70% do lucro ficam com a Callibra. Venda com prejuízo fica em revisão, sem comissão. Competência combinada com a Callibra.';
+const SQL_CONTEUDO = 'supabase/2026-12-14-conteudo-callibra.sql';
+
+async function checarColunas() {
+  const ok = await Promise.all([
+    db.temColunas('clientes', ['ordem', 'status_comercial', 'nao_contatar', 'canais']), db.temColunas('produtos', ['custo', 'imposto_pct', 'descricao']),
+    db.temColunas('fornecedores', ['comissao_base']), db.temColunas('pedidos', CUSTOS),
+  ]);
+  U.faltaColunas = !ok.every(Boolean);
+}
+ACT.verificarColunas = async () => { await checarColunas(); route(); toast(U.faltaColunas ? 'As colunas novas ainda não existem no banco.' : 'Banco pronto.', U.faltaColunas ? 'err' : 'ok'); };
+ACT.arqCRM = async (el) => {
+  const f = el.files[0]; if (!f) return;
+  try { U.impCRM = { arquivo: f.name, ...imp.lerCRM(await imp.lerArquivo(f)) }; U.impMsg = ''; }
+  catch (e) { console.error(e); toast(e.message || String(e), 'err'); }
+  route();
+};
+ACT.arqTabela = async (el) => {
+  const f = el.files[0]; if (!f) return;
+  try { U.impTab = { arquivo: f.name, produtos: imp.lerTabela(await imp.lerArquivo(f)) }; U.impMsg = ''; }
+  catch (e) { console.error(e); toast(e.message || String(e), 'err'); }
+  route();
+};
+ACT.limparImport = () => { U.impCRM = null; U.impTab = null; U.impMsg = ''; route(); };
+
+// Compara o que já está no sistema com o que veio das planilhas.
+function planejar() {
+  const pl = { prodNovos: [], prodAtual: [], catNovos: [], cliNovos: [], cliAtual: [], msgs: 0 };
+  if (U.impTab) {
+    const porNome = new Map(S.produtos.map((p) => [imp.norm(p.nome), p]));
+    for (const t of U.impTab.produtos) {
+      const ex = porNome.get(imp.norm(t.nome)) || porNome.get(imp.norm(t.original));
+      if (ex) {
+        const patch = { preco: t.preco, custo: t.custo, imposto_pct: t.imposto_pct, categoria: ex.categoria || t.categoria, descricao: ex.descricao || t.descricao };
+        if (Object.entries(patch).some(([k, v]) => String(ex[k] ?? '') !== String(v ?? ''))) pl.prodAtual.push([ex, patch]);
+      } else { pl.prodNovos.push(t); porNome.set(imp.norm(t.nome), t); }
+    }
+    const usados = new Set(U.impTab.produtos.map((t) => t.catalogo).filter(Boolean));
+    pl.catNovos = CATALOGO.filter((c) => !usados.has(c.nome) && !porNome.has(imp.norm(c.nome)) && c.desc);
+  }
+  if (U.impCRM) {
+    const porChave = new Map(S.clientes.map((c) => [imp.chaveCliente(c.nome, c.cidade, c.uf), c]));
+    const porNome = new Map();
+    S.clientes.forEach((c) => { const k = imp.norm(c.nome); porNome.set(k, [...(porNome.get(k) || []), c]); });
+    for (const e of U.impCRM.empresas) {
+      // Mesmo nome e cidade (ou cliente cadastrado sem cidade) também conta como o mesmo cliente.
+      const ex = porChave.get(e.chave) || (porNome.get(imp.norm(e.nome)) || []).find((c) => !c.cidade || imp.norm(c.cidade) === imp.norm(e.cidade));
+      if (!ex) { pl.cliNovos.push(e); pl.msgs += new Set(e.iniciados.map((m) => m.canal)).size; continue; }
+      const patch = {
+        ordem: e.ordem, canais: e.canais, nao_contatar: !!(ex.nao_contatar || e.nao_contatar), status_comercial: ex.status_comercial || e.status_comercial,
+        segmento: ex.segmento || e.segmento, telefone: ex.telefone || e.telefone, email: ex.email || e.email, contato: ex.contato || e.contato,
+        cidade: ex.cidade || e.cidade, uf: ex.uf || e.uf,
+        observacoes: String(ex.observacoes || '').includes('[CRM Callibra]') ? ex.observacoes : [ex.observacoes, e.observacoes].filter(Boolean).join('\n\n'),
+      };
+      const muda = Object.entries(patch).some(([k, v]) => JSON.stringify(ex[k] ?? null) !== JSON.stringify(v ?? null));
+      const msgs = [...new Set(e.iniciados.map((m) => m.canal))].filter((cn) => !msgsIniciais(ex.id, cn).length);
+      if (muda || msgs.length) pl.cliAtual.push([ex, muda ? patch : null, e]);
+      pl.msgs += msgs.length;
+    }
+  }
+  return pl;
+}
+
+ACT.importar = (el) => {
+  if (U.faltaColunas) { toast(`Rode antes o arquivo ${SQL_CONTEUDO} no SQL Editor do Supabase.`, 'err'); return; }
+  el.disabled = true; el.textContent = 'Importando… (não feche a página)';
+  const pl = planejar();
+  mutate(async () => {
+    const r = [];
+    // Fornecedor Callibra: comissão de 30% sobre o lucro
+    let forn = S.fornecedores.find((f) => /callibra/i.test(f.nome));
+    const regra = { comissao_padrao: 30, comissao_base: 'lucro' };
+    if (!forn) { forn = await db.insert('fornecedores', { nome: 'Callibra Paraná', telefone: '(45) 98801-9899', prazo_pagamento_dias: 30, observacoes: OBS_CALLIBRA, ...regra }); r.push('fornecedor Callibra Paraná criado (30% do lucro)'); }
+    else if (forn.comissao_base !== 'lucro' || Number(forn.comissao_padrao) !== 30) { await db.update('fornecedores', forn.id, { ...regra, observacoes: forn.observacoes || OBS_CALLIBRA }); r.push(`${forn.nome}: comissão passou a 30% do lucro`); }
+    // Produtos
+    if (U.impTab) {
+      await db.insertMany('produtos', pl.prodNovos.map((t) => clean({ fornecedor_id: forn.id, nome: t.nome, categoria: t.categoria, unidade: 'un', preco: t.preco, custo: t.custo, imposto_pct: t.imposto_pct, descricao: t.descricao, ativo: true })));
+      for (const [ex, patch] of pl.prodAtual) await db.update('produtos', ex.id, patch);
+      await db.insertMany('produtos', pl.catNovos.map((c) => ({ fornecedor_id: forn.id, nome: c.nome, categoria: c.cat, unidade: 'un', preco: 0, descricao: c.desc, ativo: true, observacoes: 'Preço sob consulta: item do catálogo que não está na tabela de preços.' })));
+      r.push(`${pl.prodNovos.length} produtos novos, ${pl.prodAtual.length} atualizados e ${pl.catNovos.length} do catálogo sem preço`);
+    }
+    // Clientes e mensagens já feitas à mão
+    if (U.impCRM) {
+      const dadosCli = (e) => clean({ nome: e.nome, tipo: 'PJ', cidade: e.cidade, uf: e.uf, segmento: e.segmento, ordem: e.ordem, status_comercial: e.status_comercial, nao_contatar: e.nao_contatar, telefone: e.telefone, email: e.email, contato: e.contato, observacoes: e.observacoes, canais: e.canais });
+      const gravados = await db.insertMany('clientes', pl.cliNovos.map(dadosCli));
+      const idPorChave = new Map(gravados.map((c) => [imp.chaveCliente(c.nome, c.cidade, c.uf), c.id]));
+      const msgs = [];
+      const fila = (id, e) => e.iniciados.forEach((m) => {
+        if (msgsIniciais(id, m.canal).length || msgs.some((x) => x.cliente_id === id && x.canal === m.canal)) return;
+        msgs.push({ cliente_id: id, canal: m.canal, tipo: 'inicial', origem: 'manual', enviado_em: m.data || today(), texto: `Contato iniciado antes da importação (CRM ${m.id})` });
+      });
+      pl.cliNovos.forEach((e) => { const id = idPorChave.get(imp.chaveCliente(e.nome, e.cidade, e.uf)); if (id) fila(id, e); });
+      for (const [ex, patch, e] of pl.cliAtual) { if (patch) await db.update('clientes', ex.id, patch); fila(ex.id, e); }
+      if (U.faltaTabela) r.push('mensagens já feitas não registradas: falta rodar supabase/2026-12-14-mensagens.sql');
+      else await db.insertMany('mensagens', msgs);
+      r.push(`${pl.cliNovos.length} clientes novos, ${pl.cliAtual.length} já cadastrados completados e ${msgs.length} mensagens marcadas como feitas à mão`);
+    }
+    U.impCRM = null; U.impTab = null;
+    U.impMsg = `Importação concluída: ${r.join('; ')}.`;
+    toast('Importação concluída');
+  });
+};
+
+function importarPg() {
+  const pl = planejar(), c = U.impCRM, t = U.impTab;
+  const naoContatar = c ? c.empresas.filter((e) => e.nao_contatar).length : 0;
+  return html`<div class="head"><div><h1>Importar planilhas</h1><p>Carteira do CRM, tabela de preços e catálogo da Callibra para dentro do sistema.</p></div></div>
+  ${U.faltaColunas ? html`<div class="card alerta"><b>Falta preparar o banco.</b> Abra o SQL Editor do Supabase e rode o arquivo <code>${SQL_CONTEUDO}</code>. Depois clique em <button class="btn sm" data-act="verificarColunas">Já rodei, verificar</button></div>` : ''}
+  ${U.impMsg ? html`<div class="card ok-box">${U.impMsg}</div>` : ''}
+  <div class="two">
+    <div class="card"><h2>1. Carteira do CRM</h2><p><small>Arquivo <b>Callibra_CRM_Comercial.xlsx</b>, aba CRM. Os canais da mesma empresa na mesma cidade viram uma ficha de cliente; os canais ficam listados dentro dela.</small></p>
+      <input type="file" accept=".xlsx" data-change="arqCRM">
+      ${c ? html`<p class="okt">${c.arquivo}: ${c.canais.toLocaleString('pt-BR')} canais de ${c.empresas.length.toLocaleString('pt-BR')} empresas.</p>` : ''}</div>
+    <div class="card"><h2>2. Tabela de preços</h2><p><small>Arquivo <b>TABELA CALLIBRA ANDERSON.xlsx</b>: preço de venda, preço de custo e % de imposto. A descrição técnica e a categoria vêm do catálogo de dezembro/2026.</small></p>
+      <input type="file" accept=".xlsx" data-change="arqTabela">
+      ${t ? html`<p class="okt">${t.arquivo}: ${t.produtos.length} produtos com preço.</p>` : ''}</div>
+  </div>
+  ${c || t ? html`<div class="card"><h2>O que vai acontecer</h2><ul class="lista">
+      <li>Fornecedor <b>Callibra Paraná</b> com comissão de <b>30% sobre o lucro</b> de cada venda (cria ou ajusta).</li>
+      ${t ? html`<li><b>${pl.prodNovos.length}</b> produtos novos e <b>${pl.prodAtual.length}</b> com preço/custo atualizados${pl.catNovos.length ? html`; mais <b>${pl.catNovos.length}</b> itens do catálogo sem preço na tabela (entram como "sob consulta")` : ''}.</li>` : ''}
+      ${c ? html`<li><b>${pl.cliNovos.length.toLocaleString('pt-BR')}</b> clientes novos e <b>${pl.cliAtual.length}</b> já cadastrados completados com os dados do CRM (o que você já preencheu não é apagado).</li>
+      <li><b>${pl.msgs}</b> contatos que o CRM marca como "Contato iniciado" (e-mail ou WhatsApp) entram como mensagem inicial <b>feita à mão</b>.</li>
+      ${naoContatar ? html`<li><b>${naoContatar}</b> empresa(s) que pediram para não ser contatadas ficam bloqueadas na Mensagem inicial.</li>` : ''}` : ''}
+    </ul>
+    <p><small>Nada é apagado. Pode importar de novo depois de atualizar as planilhas: o que já existe é atualizado, sem duplicar.</small></p>
+    <div class="bar"><button class="btn primary" data-act="importar" ${U.faltaColunas ? 'disabled' : ''}>Importar agora</button><button class="btn" data-act="limparImport">Cancelar</button></div></div>` : ''}
+  <div class="card"><h2>Os outros arquivos</h2><ul class="lista">
+    <li><b>Manual de operação comercial</b>: os roteiros, objeções, cadência e a matriz por segmento estão na tela <a href="#/roteiros">Roteiros</a>, e o texto da <a href="#/mensagens">Mensagem inicial</a> segue o e-mail institucional do manual.</li>
+    <li><b>Catálogo Callibra Paraná</b> e <b>relação de peneiras</b>: descrição técnica, categoria e aberturas de peneira de cada produto já estão no sistema e entram junto com a tabela de preços.</li>
+    <li><b>Classificação comercial aprofundada</b>: os campos que o CRM usa (ordem, segmento, setor, produtos prioritários, pendências) já vêm no arquivo do CRM.</li>
+  </ul><p><small>Os arquivos são lidos neste navegador e gravados só no seu banco. Contatos e preços não ficam no código do sistema.</small></p></div>`;
 }
 
 // ============================================================
@@ -675,12 +922,13 @@ const simples = (titulo, sub, key) => () => html`<div class="head"><div><h1>${ti
 // Roteador e inicialização
 // ============================================================
 const PAGES = {
-  painel: { l: 'Painel', f: painel }, funil: { l: 'Funil de vendas', f: funil }, clientes: { l: 'Clientes', f: simples('Clientes', 'Quem compra de você.', 'clientes') },
-  mensagens: { l: 'Mensagem inicial', f: mensagensPg },
+  painel: { l: 'Painel', f: painel }, funil: { l: 'Funil de vendas', f: funil }, clientes: { l: 'Clientes', f: clientesPg },
+  mensagens: { l: 'Mensagem inicial', f: mensagensPg }, roteiros: { l: 'Roteiros', f: roteirosPg },
   produtos: { l: 'Produtos', f: simples('Produtos', 'Equipamentos de classificação que você vende.', 'produtos') },
   fornecedores: { l: 'Fornecedores', f: simples('Fornecedores', 'Quem fabrica e paga a sua comissão.', 'fornecedores') },
   comissoes: { l: 'Comissões', f: comissoes }, lancamentos: { l: 'Financeiro', f: lancamentos },
   notas: { l: 'Notas fiscais', f: simples('Notas fiscais', 'Controle das notas que você emitiu.', 'notas') }, mei: { l: 'MEI', f: mei },
+  importar: { l: 'Importar planilhas', f: importarPg },
 };
 const view = $('#view');
 function route() {
@@ -723,6 +971,7 @@ async function boot(user) {
   $('#app').hidden = false;
   if (db.demo) await seedDemo();
   await refresh();
+  await checarColunas();
   if (!S.checklist_mei.length) {
     await db.insertMany('checklist_mei', CHECKLIST_PADRAO.map(([titulo, detalhe], i) => ({ titulo, detalhe, ordem: i + 1 })));
     await refresh();

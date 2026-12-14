@@ -54,6 +54,7 @@ create table public.fornecedores (
   telefone text,
   email text,
   comissao_padrao numeric(5,2) not null default 0,
+  comissao_base text not null default 'venda' check (comissao_base in ('venda', 'lucro')), -- % sobre a venda ou sobre o lucro
   prazo_pagamento_dias int not null default 30,
   observacoes text,
   created_at timestamptz not null default now()
@@ -69,6 +70,9 @@ create table public.produtos (
   categoria text,
   unidade text not null default 'un',
   preco numeric(12,2) not null default 0,
+  custo numeric(12,2),
+  imposto_pct numeric(5,2),
+  descricao text,
   ativo boolean not null default true,
   observacoes text,
   created_at timestamptz not null default now()
@@ -87,6 +91,10 @@ create table public.clientes (
   cidade text,
   uf text,
   segmento text,
+  ordem text,             -- ordem de abordagem do CRM: 1 compras … 5 encaminhamento, P revisar antes
+  status_comercial text,
+  nao_contatar boolean not null default false,
+  canais jsonb,           -- canais de contato do CRM (ID, tipo, contato, setor, situação)
   observacoes text,
   created_at timestamptz not null default now()
 );
@@ -102,6 +110,10 @@ create table public.pedidos (
   data date not null default current_date,
   total numeric(12,2) not null default 0,
   comissao_pct numeric(5,2) not null default 0,
+  custo_produtos numeric(12,2) not null default 0,
+  impostos numeric(12,2) not null default 0,
+  frete numeric(12,2) not null default 0,
+  outros_custos numeric(12,2) not null default 0,
   proxima_acao_data date,
   proxima_acao_texto text,
   motivo_perda text,
