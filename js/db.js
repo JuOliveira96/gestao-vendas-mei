@@ -4,8 +4,10 @@ import { CONFIG } from './config.js';
 export const demo = !CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_KEY;
 export const TABLES = [
   'perfil_mei', 'checklist_mei', 'obrigacoes', 'fornecedores', 'produtos', 'clientes',
-  'pedidos', 'pedido_itens', 'comissoes', 'lancamentos', 'notas',
+  'pedidos', 'pedido_itens', 'comissoes', 'lancamentos', 'notas', 'mensagens', 'modelos_mensagem',
 ];
+// Tabelas novas: se ainda não foram criadas no banco, o app abre sem elas e avisa.
+export const OPCIONAIS = new Set(['mensagens', 'modelos_mensagem']);
 
 let sb = null;
 export async function init() {
@@ -46,7 +48,7 @@ const CASCADE = {
   pedidos: [['pedido_itens', 'pedido_id', 'delete'], ['comissoes', 'pedido_id', 'delete']],
   comissoes: [['lancamentos', 'comissao_id', 'delete'], ['notas', 'comissao_id', 'null']],
   obrigacoes: [['lancamentos', 'obrigacao_id', 'delete']],
-  clientes: [['pedidos', 'cliente_id', 'null']],
+  clientes: [['pedidos', 'cliente_id', 'null'], ['mensagens', 'cliente_id', 'delete']],
   fornecedores: [['produtos', 'fornecedor_id', 'null'], ['pedidos', 'fornecedor_id', 'null'], ['comissoes', 'fornecedor_id', 'null']],
   produtos: [['pedido_itens', 'produto_id', 'null']],
 };

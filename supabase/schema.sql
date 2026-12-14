@@ -161,6 +161,30 @@ create table public.notas (
   created_at timestamptz not null default now()
 );
 
+-- Mensagens enviadas aos clientes (pelo sistema ou registradas como feitas a mao)
+create table public.mensagens (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  cliente_id uuid not null references public.clientes(id) on delete cascade,
+  canal text not null check (canal in ('whatsapp', 'email')),
+  tipo text not null default 'inicial',
+  origem text not null default 'sistema' check (origem in ('sistema', 'manual')),
+  enviado_em date not null default current_date,
+  texto text,
+  created_at timestamptz not null default now()
+);
+
+-- Texto da mensagem inicial (uma linha por usuario)
+create table public.modelos_mensagem (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  assunto text,
+  texto_whatsapp text,
+  texto_email text,
+  created_at timestamptz not null default now(),
+  unique (user_id)
+);
+
 -- ---------------------------------------------------------------------
 -- Seguranca: RLS em todas as tabelas + indices
 -- ---------------------------------------------------------------------
@@ -169,7 +193,7 @@ declare t text;
 begin
   foreach t in array array[
     'perfil_mei','checklist_mei','obrigacoes','fornecedores','produtos','clientes',
-    'pedidos','pedido_itens','comissoes','lancamentos','notas'
+    'pedidos','pedido_itens','comissoes','lancamentos','notas','mensagens','modelos_mensagem'
   ] loop
     execute format('alter table public.%I enable row level security', t);
     execute format(
@@ -191,3 +215,4 @@ create index on public.lancamentos (comissao_id);
 create index on public.lancamentos (obrigacao_id);
 create index on public.lancamentos (data);
 create index on public.notas (comissao_id);
+create index on public.mensagens (cliente_id);

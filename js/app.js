@@ -38,7 +38,13 @@ const CHECKLIST_PADRAO = [
 ];
 
 async function refresh() {
-  const res = await Promise.all(db.TABLES.map((t) => db.list(t)));
+  U.faltaTabela = false;
+  const res = await Promise.all(db.TABLES.map((t) => db.list(t).catch((e) => {
+    if (!db.OPCIONAIS.has(t)) throw e;
+    console.warn(`Tabela ${t} indisponível:`, e.message || e);
+    U.faltaTabela = true;
+    return [];
+  })));
   db.TABLES.forEach((t, i) => (S[t] = res[i]));
 }
 async function mutate(fn) {
@@ -98,7 +104,7 @@ function fieldHtml(f, val) {
     const opts = typeof f.opts === 'function' ? f.opts() : f.opts;
     inp = html`<select name="${f.k}" ${req}>${f.req && v !== '' ? '' : html`<option value="">${f.req ? 'Selecione…' : '—'}</option>`}${opts.map(([a, b]) => html`<option value="${a}" ${String(a) === String(v) ? 'selected' : ''}>${b}</option>`)}</select>`;
   } else if (f.t === 'textarea') {
-    inp = html`<textarea name="${f.k}" rows="3">${v}</textarea>`;
+    inp = html`<textarea name="${f.k}" rows="${f.rows || 3}">${v}</textarea>`;
   } else if (f.t === 'checkbox') {
     return html`<label class="chk ${f.w ? 'wide' : ''}"><input type="checkbox" name="${f.k}" ${v === true || v === 'true' ? 'checked' : ''}><span>${f.l}</span></label>`;
   } else {
@@ -157,6 +163,7 @@ const CFG = {
       { l: 'Cliente', v: (r) => html`<b>${r.nome}</b><br><small>${r.segmento || ''}</small>` },
       { l: 'Local', v: (r) => [r.cidade, r.uf].filter(Boolean).join(' / ') || '—' },
       { l: 'Contato', v: (r) => html`${r.contato || ''}<br><small>${r.telefone || ''}</small>` },
+      { l: 'Mensagem inicial', v: (r) => { const m = msgsIniciais(r.id); return m.length ? badge(`enviada ${fdate(m[0].enviado_em)}`, 'g') : badge('falta enviar', 'y'); } },
       { l: 'Pedidos', cls: 'r', v: (r) => { const ps = S.pedidos.filter((p) => p.cliente_id === r.id && FECHADAS.includes(p.etapa)); return html`${S.pedidos.filter((p) => p.cliente_id === r.id).length} <small>(${brl(sum(ps, 'total'))} fechado)</small>`; } },
     ],
   },
@@ -493,6 +500,165 @@ function comissoes() {
 }
 
 // ============================================================
+// Mensagem inicial aos clientes (WhatsApp e e-mail)
+// ============================================================
+const MODELO_PADRAO = {
+  texto_whatsapp: '{saudacao}, tudo bem? Aqui é {meu_nome}, represento a Callibra, que trabalha com equipamentos e materiais para classificação de grãos.\n\nGostaria de apresentar a linha para a {empresa}. Posso te enviar o catálogo?',
+  assunto: 'Equipamentos e materiais para classificação de grãos - Callibra',
+  texto_email: '{saudacao}, tudo bem?\n\nMeu nome é {meu_nome} e represento a Callibra, que trabalha com equipamentos e materiais para classificação de grãos.\n\nGostaria de apresentar a linha para a {empresa}. Posso enviar o catálogo e uma proposta?\n\nFico à disposição.\n\n{meu_nome}',
+};
+const CANAL_NOME = { whatsapp: 'WhatsApp', email: 'E-mail' };
+U.msgFiltro = 'faltam';
+U.sel = new Set();
+U.emailApp = localStorage.getItem('cv:emailApp') || 'gmail';
+
+const modelo = () => ({ ...MODELO_PADRAO, ...clean(S.modelos_mensagem[0] || {}) });
+const meuNome = () => S.perfil_mei[0]?.nome || S.perfil_mei[0]?.razao_social || '';
+function preencher(txt, c) {
+  const vars = { saudacao: c.contato ? `Olá, ${c.contato}` : 'Olá', contato: c.contato || '', empresa: c.nome, cidade: c.cidade || '', meu_nome: meuNome() };
+  return String(txt || '').replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+}
+// Mensagens iniciais do cliente (mais recente primeiro), de um canal ou de todos.
+function msgsIniciais(clienteId, canal) {
+  return S.mensagens.filter((m) => m.cliente_id === clienteId && m.tipo === 'inicial' && (!canal || m.canal === canal))
+    .sort((a, b) => b.enviado_em.localeCompare(a.enviado_em));
+}
+// Primeiro número do campo que serve para WhatsApp, no formato 55DDDNÚMERO (ignora 0800).
+function waNumero(tel) {
+  for (const parte of String(tel || '').split(/[/;,|·]|\s+e\s+|\s+ou\s+/)) {
+    const dig = parte.replace(/\D/g, '');
+    if (/^0?800/.test(dig)) continue;
+    const d = dig.replace(/^0+/, '');
+    if (d.startsWith('55') && (d.length === 12 || d.length === 13)) return d;
+    if (d.length === 10 || d.length === 11) return '55' + d;
+    if (d.length >= 12) return d; // número de fora do Brasil, já com o código do país
+  }
+  return null;
+}
+const ehFixo = (n) => n?.startsWith('55') && n.length === 12; // DDD + 8 dígitos: telefone fixo
+const emailDe = (e) => String(e || '').split(/[;,\s]+/).find((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)) || null;
+function abrirLink(url, novaAba) {
+  const a = document.createElement('a');
+  a.href = url;
+  if (novaAba) { a.target = '_blank'; a.rel = 'noopener'; }
+  document.body.appendChild(a); a.click(); a.remove();
+}
+const avisoTabela = () => toast('Rode antes o arquivo supabase/2026-12-14-mensagens.sql no SQL Editor do Supabase.', 'err');
+
+ACT.msgFiltro = (el) => { U.msgFiltro = el.dataset.f; route(); };
+ACT.emailApp = (el) => { U.emailApp = el.dataset.f; localStorage.setItem('cv:emailApp', U.emailApp); route(); };
+ACT.enviarMsg = (el) => {
+  if (U.faltaTabela) { avisoTabela(); return; }
+  const c = byId('clientes', el.dataset.id), canal = el.dataset.canal, m = modelo();
+  let texto;
+  if (canal === 'whatsapp') {
+    texto = preencher(m.texto_whatsapp, c);
+    abrirLink(`https://wa.me/${waNumero(c.telefone)}?text=${encodeURIComponent(texto)}`, true);
+  } else {
+    const para = emailDe(c.email), assunto = preencher(m.assunto, c);
+    texto = preencher(m.texto_email, c);
+    if (U.emailApp === 'gmail') abrirLink(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(para)}&su=${encodeURIComponent(assunto)}&body=${encodeURIComponent(texto)}`, true);
+    else abrirLink(`mailto:${para}?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(texto)}`);
+  }
+  mutate(async () => {
+    await db.insert('mensagens', { cliente_id: c.id, canal, tipo: 'inicial', origem: 'sistema', enviado_em: today(), texto });
+    toast(`${CANAL_NOME[canal]} de ${c.nome} marcado como enviado. Se não chegou a enviar, clique no × ao lado.`);
+  });
+};
+ACT.desfazerMsg = (el) => {
+  const m = byId('mensagens', el.dataset.id);
+  if (confirm(`Desfazer o registro do ${CANAL_NOME[m.canal]} enviado para ${nome('clientes', m.cliente_id)}?`)) mutate(() => db.remove('mensagens', m.id));
+};
+function marcarManual(ids) {
+  if (U.faltaTabela) { avisoTabela(); return; }
+  const n = ids.length;
+  openForm({
+    title: n === 1 ? `Já enviei para ${nome('clientes', ids[0])}` : `Já enviei para ${n} clientes`,
+    note: 'Use para as mensagens que você mandou fora do sistema. Elas saem da lista "Falta enviar".',
+    fields: [
+      { k: 'canal', l: 'Por onde', t: 'select', req: true, def: 'whatsapp', opts: [['whatsapp', 'WhatsApp'], ['email', 'E-mail'], ['ambos', 'WhatsApp e e-mail']] },
+      { k: 'enviado_em', l: 'Enviada em', t: 'date', req: true, def: today() },
+    ],
+    onSave: (v) => mutate(async () => {
+      const canais = v.canal === 'ambos' ? ['whatsapp', 'email'] : [v.canal];
+      const novas = ids.flatMap((id) => canais.filter((cn) => !msgsIniciais(id, cn).length)
+        .map((cn) => ({ cliente_id: id, canal: cn, tipo: 'inicial', origem: 'manual', enviado_em: v.enviado_em })));
+      await db.insertMany('mensagens', novas);
+      U.sel.clear();
+      toast(novas.length ? `${novas.length} envio(s) registrado(s)` : 'Esses envios já estavam registrados');
+    }),
+  });
+}
+ACT.jaEnviei = (el) => marcarManual([el.dataset.id]);
+ACT.jaEnvieiSel = () => { if (!U.sel.size) { toast('Selecione os clientes na lista', 'err'); return; } marcarManual([...U.sel]); };
+const contarSel = () => { const s = $('#selN'); if (s) s.textContent = `${U.sel.size} selecionado(s)`; };
+ACT.selMsg = (el) => { el.checked ? U.sel.add(el.dataset.id) : U.sel.delete(el.dataset.id); contarSel(); };
+ACT.selTodos = (el) => {
+  $$('input[data-change=selMsg]', view).forEach((cb) => { if (cb.closest('tr').hidden) return; cb.checked = el.checked; el.checked ? U.sel.add(cb.dataset.id) : U.sel.delete(cb.dataset.id); });
+  contarSel();
+};
+ACT.editarModelo = () => {
+  if (U.faltaTabela) { avisoTabela(); return; }
+  const row = S.modelos_mensagem[0];
+  openForm({
+    title: 'Texto da mensagem inicial', values: modelo(),
+    note: 'Na hora do envio, {saudacao} vira "Olá, <contato>" (ou só "Olá" quando o cliente não tem contato), e {contato}, {empresa}, {cidade} e {meu_nome} viram os dados do cliente e os seus.',
+    fields: [
+      { k: 'texto_whatsapp', l: 'Texto do WhatsApp', t: 'textarea', rows: 7, req: true, w: 1 },
+      { k: 'assunto', l: 'Assunto do e-mail', req: true, w: 1 },
+      { k: 'texto_email', l: 'Texto do e-mail', t: 'textarea', rows: 10, req: true, w: 1 },
+    ],
+    onSave: (v) => mutate(() => (row ? db.update('modelos_mensagem', row.id, v) : db.insert('modelos_mensagem', clean(v)))),
+  });
+};
+
+function mensagensPg() {
+  const m = modelo();
+  const cli = [...S.clientes].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const enviado = (c) => msgsIniciais(c.id).length > 0;
+  const faltam = cli.filter((c) => !enviado(c));
+  const semContato = faltam.filter((c) => !waNumero(c.telefone) && !emailDe(c.email));
+  const f = U.msgFiltro;
+  const rows = f === 'faltam' ? faltam : f === 'enviadas' ? cli.filter(enviado) : cli;
+  const ids = new Set(cli.map((c) => c.id));
+  [...U.sel].forEach((id) => { if (!ids.has(id)) U.sel.delete(id); });
+  const cel = (c, canal) => {
+    const x = msgsIniciais(c.id, canal)[0];
+    if (x) return html`${badge(`${x.origem === 'manual' ? 'feito à mão' : 'enviado'} ${fdate(x.enviado_em)}`, 'g')}<button class="x-msg" data-act="desfazerMsg" data-id="${x.id}" title="Desfazer o registro">×</button>`;
+    if (canal === 'whatsapp') {
+      const n = waNumero(c.telefone);
+      return n ? html`<button class="btn sm primary" data-act="enviarMsg" data-canal="whatsapp" data-id="${c.id}">Enviar WhatsApp</button>${ehFixo(n) ? html`<br><small>número fixo: confira se tem WhatsApp</small>` : ''}` : html`<small>sem telefone</small>`;
+    }
+    return emailDe(c.email) ? html`<button class="btn sm primary" data-act="enviarMsg" data-canal="email" data-id="${c.id}">Enviar e-mail</button>` : html`<small>sem e-mail</small>`;
+  };
+  const ex = faltam[0] || cli[0];
+  const prev = (t) => (ex ? preencher(t, ex) : t);
+  const precisaNome = !meuNome() && /\{meu_nome\}/.test(m.texto_whatsapp + m.texto_email);
+  return html`<div class="head"><div><h1>Mensagem inicial</h1><p>Primeiro contato com os clientes cadastrados, por WhatsApp e por e-mail.</p></div><button class="btn" data-act="editarModelo">Editar texto</button></div>
+  ${U.faltaTabela ? html`<div class="card alerta"><b>Falta criar as tabelas de mensagens no banco.</b> Abra o SQL Editor do Supabase e rode o arquivo <code>supabase/2026-12-14-mensagens.sql</code>. Até lá, nenhum envio fica registrado.</div>` : ''}
+  ${precisaNome ? html`<div class="card alerta">O texto usa <code>{meu_nome}</code>, mas o seu nome não está preenchido. Preencha em <a href="#/mei">MEI › Dados do MEI</a>.</div>` : ''}
+  <div class="cards">
+    <div class="card kpi"><div class="l">Clientes cadastrados</div><div class="v">${cli.length}</div></div>
+    <div class="card kpi"><div class="l">Já receberam</div><div class="v pos">${cli.length - faltam.length}</div></div>
+    <div class="card kpi"><div class="l">Falta enviar</div><div class="v">${faltam.length}</div>${semContato.length ? html`<div class="s">${semContato.length} sem telefone nem e-mail</div>` : ''}</div>
+  </div>
+  <div class="card"><div class="bar"><h2 style="margin:0">Texto que vai ser enviado</h2>${ex ? html`<small>exemplo para ${ex.nome}</small>` : ''}</div>
+    <div class="two msg-prev"><div><small>WhatsApp</small><pre>${prev(m.texto_whatsapp)}</pre></div><div><small>E-mail · ${prev(m.assunto)}</small><pre>${prev(m.texto_email)}</pre></div></div></div>
+  <div class="card"><div class="bar">
+      ${[['faltam', `Falta enviar (${faltam.length})`], ['enviadas', 'Já enviadas'], ['todos', 'Todos']].map(([k, l]) => html`<button class="chip ${f === k ? 'on' : ''}" data-act="msgFiltro" data-f="${k}">${l}</button>`)}
+      <input data-filter placeholder="Buscar…"><span class="sp"></span>
+      <small>E-mail abre no</small>${[['gmail', 'Gmail'], ['programa', 'programa de e-mail']].map(([k, l]) => html`<button class="chip ${U.emailApp === k ? 'on' : ''}" data-act="emailApp" data-f="${k}">${l}</button>`)}
+    </div>
+    <div class="bar"><span id="selN">${U.sel.size} selecionado(s)</span><button class="btn sm" data-act="jaEnvieiSel">Marcar selecionados como já enviados</button></div>
+    ${rows.length ? html`<div class="tw"><table><thead><tr><th class="ck"><input type="checkbox" data-change="selTodos" title="Selecionar todos da lista"></th><th>Cliente</th><th>WhatsApp</th><th>E-mail</th><th></th></tr></thead><tbody>
+    ${rows.map((c) => html`<tr><td class="ck"><input type="checkbox" data-change="selMsg" data-id="${c.id}" ${U.sel.has(c.id) ? 'checked' : ''}></td>
+      <td><b>${c.nome}</b><br><small>${[c.contato, [c.cidade, c.uf].filter(Boolean).join('/'), c.segmento].filter(Boolean).join(' · ')}</small></td>
+      <td>${cel(c, 'whatsapp')}<br><small>${c.telefone || ''}</small></td><td>${cel(c, 'email')}<br><small>${c.email || ''}</small></td>
+      <td class="r">${enviado(c) && msgsIniciais(c.id, 'whatsapp').length && msgsIniciais(c.id, 'email').length ? '' : html`<button class="btn sm" data-act="jaEnviei" data-id="${c.id}">Já enviei</button>`}</td></tr>`)}</tbody></table></div>`
+    : html`<p class="empty">${f === 'faltam' ? (cli.length ? 'Todos os clientes já receberam a mensagem inicial.' : html`Nenhum cliente cadastrado. Cadastre em <a href="#/clientes">Clientes</a>.`) : 'Nenhum envio registrado ainda.'}</p>`}</div>`;
+}
+
+// ============================================================
 // Financeiro
 // ============================================================
 ACT.mes = (el) => { if (el.value) { U.mes = el.value; route(); } };
@@ -510,6 +676,7 @@ const simples = (titulo, sub, key) => () => html`<div class="head"><div><h1>${ti
 // ============================================================
 const PAGES = {
   painel: { l: 'Painel', f: painel }, funil: { l: 'Funil de vendas', f: funil }, clientes: { l: 'Clientes', f: simples('Clientes', 'Quem compra de você.', 'clientes') },
+  mensagens: { l: 'Mensagem inicial', f: mensagensPg },
   produtos: { l: 'Produtos', f: simples('Produtos', 'Equipamentos de classificação que você vende.', 'produtos') },
   fornecedores: { l: 'Fornecedores', f: simples('Fornecedores', 'Quem fabrica e paga a sua comissão.', 'fornecedores') },
   comissoes: { l: 'Comissões', f: comissoes }, lancamentos: { l: 'Financeiro', f: lancamentos },

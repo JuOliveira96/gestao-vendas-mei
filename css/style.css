@@ -124,3 +124,10 @@ dialog::backdrop { background: rgba(20,30,22,.45); }
   .two, .form .grid { grid-template-columns: 1fr; }
   .item { grid-template-columns: 1fr 1fr; }
 }
+
+/* Mensagem inicial */
+.alerta { background: #fbefcf; border-color: #ecd38f; color: #5c420c; }
+.msg-prev pre { white-space: pre-wrap; font: inherit; font-size: 14px; background: #f3f6f1; border-radius: 8px; padding: 10px 12px; margin: 4px 0 0; }
+th.ck, td.ck { width: 34px; }
+td.ck input, th.ck input { width: auto; }
+.x-msg { border: none; background: none; color: var(--red); font-size: 17px; line-height: 1; cursor: pointer; padding: 0 4px; vertical-align: middle; }
