@@ -73,6 +73,7 @@ create table public.produtos (
   custo numeric(12,2),
   imposto_pct numeric(5,2),
   descricao text,
+  imagem text,                 -- endereço da foto (Storage "produtos" ou link externo)
   ativo boolean not null default true,
   observacoes text,
   created_at timestamptz not null default now()
@@ -228,3 +229,28 @@ create index on public.lancamentos (obrigacao_id);
 create index on public.lancamentos (data);
 create index on public.notas (comissao_id);
 create index on public.mensagens (cliente_id);
+
+-- Imagem dos produtos: pasta "produtos" no Storage (mesmo conteúdo de 2026-12-14-imagens-produtos.sql)
+-- Pasta "produtos" no Storage: leitura pública (a foto aparece pelo link), até 5 MB, só imagens
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('produtos', 'produtos', true, 5242880, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update
+  set public = excluded.public, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+
+-- Cada usuário envia, troca e apaga só os arquivos da própria subpasta (<id do usuário>/arquivo.jpg)
+drop policy if exists "produtos_imagem_envia" on storage.objects;
+create policy "produtos_imagem_envia" on storage.objects for insert to authenticated
+  with check (bucket_id = 'produtos' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+drop policy if exists "produtos_imagem_altera" on storage.objects;
+create policy "produtos_imagem_altera" on storage.objects for update to authenticated
+  using (bucket_id = 'produtos' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+drop policy if exists "produtos_imagem_apaga" on storage.objects;
+create policy "produtos_imagem_apaga" on storage.objects for delete to authenticated
+  using (bucket_id = 'produtos' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+-- Apagar e trocar arquivo pela API também exige leitura do próprio arquivo
+drop policy if exists "produtos_imagem_le" on storage.objects;
+create policy "produtos_imagem_le" on storage.objects for select to authenticated
+  using (bucket_id = 'produtos' and (storage.foldername(name))[1] = (select auth.uid())::text);

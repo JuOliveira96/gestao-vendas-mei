@@ -116,6 +116,14 @@ function fieldHtml(f, val) {
     inp = html`<select name="${f.k}" ${req}>${f.req && v !== '' ? '' : html`<option value="">${f.req ? 'Selecione…' : '—'}</option>`}${opts.map(([a, b]) => html`<option value="${a}" ${String(a) === String(v) ? 'selected' : ''}>${b}</option>`)}</select>`;
   } else if (f.t === 'textarea') {
     inp = html`<textarea name="${f.k}" rows="${f.rows || 3}">${v}</textarea>`;
+  } else if (f.t === 'imagem') {
+    return html`<div class="wide imgfield" data-img><span>${f.l}</span><div class="imgbox">
+      <div class="imgprev" title="Arraste uma foto para cá">${v ? html`<img src="${v}" alt="">` : html`<small>Sem imagem</small>`}</div>
+      <div class="imgctl"><input type="hidden" name="${f.k}" value="${v}">
+        <label class="btn sm">Escolher foto<input type="file" accept="image/*" hidden data-img-file></label>
+        <button type="button" class="btn sm" data-img-link>Colar link</button>
+        <button type="button" class="btn sm danger" data-img-del ${v ? '' : 'hidden'}>Remover</button>
+        <small>Também dá para arrastar a foto para o quadro ou colar com Ctrl+V.</small></div></div></div>`;
   } else if (f.t === 'checkbox') {
     return html`<label class="chk ${f.w ? 'wide' : ''}"><input type="checkbox" name="${f.k}" ${v === true || v === 'true' ? 'checked' : ''}><span>${f.l}</span></label>`;
   } else {
@@ -148,8 +156,53 @@ function openForm({ title, fields, values = {}, note, onSave, onDelete, extraHtm
   $('[data-d=cancel]', form).onclick = () => dlg.close();
   const d = $('[data-d=del]', form);
   if (d) d.onclick = async () => { if (confirm('Excluir este registro? Essa ação não pode ser desfeita.')) { dlg.close(); await onDelete(); } };
+  $$('[data-img]', form).forEach((el) => ligarImagem(el, form));
   onReady?.(form);
   dlg.showModal();
+}
+
+// Imagem: reduz a foto no navegador (lado maior até 1.000 px, JPEG) antes de enviar.
+async function reduzirImagem(file, max = db.demo ? 480 : 1000) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, err) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => err(new Error('Arquivo não é uma imagem que o navegador consiga abrir.')); i.src = url; });
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.85));
+  } finally { URL.revokeObjectURL(url); }
+}
+// Link do Google Drive ("…/file/d/ID/view") vira o endereço da miniatura, que abre direto como imagem.
+function linkImagem(u) {
+  const m = u.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=\w+&)?id=)([\w-]{10,})/);
+  return m ? `https://drive.google.com/thumbnail?id=${m[1]}&sz=w1000` : u;
+}
+function ligarImagem(box, form) {
+  const hid = $('input[type=hidden]', box), prev = $('.imgprev', box), del = $('[data-img-del]', box), salvar = $('.actions .primary', form);
+  const mostrar = (v) => { hid.value = v || ''; prev.innerHTML = (v ? html`<img src="${v}" alt="">` : html`<small>Sem imagem</small>`).s; del.hidden = !v; };
+  const enviar = async (file) => {
+    if (!file?.type.startsWith('image/')) { toast('Escolha um arquivo de imagem (JPG, PNG ou WebP).', 'err'); return; }
+    prev.innerHTML = '<small>Enviando…</small>'; salvar.disabled = true;
+    try { mostrar(await db.enviarImagem(await reduzirImagem(file))); }
+    catch (e) {
+      console.error(e); mostrar(hid.value);
+      const semPasta = /bucket|not found|row-level|policy/i.test(e.message || '');
+      toast(semPasta ? `A pasta de imagens ainda não existe: rode ${SQL_IMAGENS} no SQL Editor do Supabase.` : 'Não foi possível enviar a foto: ' + (e.message || e), 'err');
+    } finally { salvar.disabled = false; }
+  };
+  $('[data-img-file]', box).onchange = (e) => { enviar(e.target.files[0]); e.target.value = ''; };
+  $('[data-img-link]', box).onclick = () => {
+    const u = prompt('Cole o endereço da imagem (começa com https://)', hid.value.startsWith('http') ? hid.value : '');
+    if (u == null) return;
+    if (!/^https?:\/\/\S+$/.test(u.trim())) { toast('O link precisa começar com https://', 'err'); return; }
+    mostrar(linkImagem(u.trim()));
+  };
+  del.onclick = () => mostrar('');
+  prev.ondragover = (e) => { e.preventDefault(); prev.classList.add('drop'); };
+  prev.ondragleave = () => prev.classList.remove('drop');
+  prev.ondrop = (e) => { e.preventDefault(); prev.classList.remove('drop'); enviar(e.dataTransfer.files[0]); };
+  form.addEventListener('paste', (e) => { const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/')); if (f) { e.preventDefault(); enviar(f); } });
 }
 
 // ============================================================
@@ -163,7 +216,7 @@ const RANK_ORDEM = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, P: 6 };
 // Margem do produto: (preço − custo − imposto) / preço.
 const margemProduto = (r) => (Number(r.preco) > 0 && r.custo != null ? (Number(r.preco) - Number(r.custo) - (Number(r.preco) * (Number(r.imposto_pct) || 0)) / 100) / Number(r.preco) : null);
 // Campos de colunas novas somem do formulário enquanto o SQL não for rodado no banco.
-const campos = (fs) => (U.faltaColunas ? fs.filter((f) => !f.novo) : fs);
+const campos = (fs) => fs.filter((f) => !(f.novo === 'imagem' ? U.faltaImagem : f.novo && U.faltaColunas));
 
 const CFG = {
   clientes: {
@@ -222,10 +275,14 @@ const CFG = {
       { k: 'unidade', l: 'Unidade', req: true, def: 'un' }, { k: 'preco', l: 'Preço de venda (R$)', t: 'money', req: true, def: 0 },
       { k: 'custo', l: 'Preço de custo (R$)', t: 'money', novo: 1 }, { k: 'imposto_pct', l: 'Imposto sobre a venda (%)', t: 'number', novo: 1 },
       { k: 'ativo', l: 'Produto ativo (aparece nos pedidos)', t: 'checkbox', def: true, w: 1 },
+      { k: 'imagem', l: 'Imagem do produto', t: 'imagem', novo: 'imagem' },
       { k: 'descricao', l: 'Descrição técnica (catálogo)', t: 'textarea', w: 1, novo: 1 },
       { k: 'observacoes', l: 'Observações', t: 'textarea', w: 1 },
     ],
+    // Foto trocada ou produto excluído: o arquivo antigo sai do Storage.
+    trocou: (antes, depois) => antes?.imagem && antes.imagem !== depois?.imagem && db.apagarImagem(antes.imagem).catch(console.error),
     cols: [
+      { l: '', cls: 'foto', v: (r) => (r.imagem ? html`<img class="thumb" src="${r.imagem}" alt="" loading="lazy">` : U.faltaImagem ? '' : html`<span class="thumb vazio" title="Sem imagem"></span>`) },
       { l: 'Produto', v: (r) => html`<b>${r.nome}</b><br><small>${r.descricao ? r.descricao.slice(0, 90) + (r.descricao.length > 90 ? '…' : '') : r.sku || ''}</small>` },
       { l: 'Fornecedor', v: (r) => nome('fornecedores', r.fornecedor_id) }, { l: 'Categoria', v: (r) => r.categoria || '—' },
       { l: 'Preço', cls: 'r', v: (r) => (Number(r.preco) ? brl(r.preco) : html`<small>sob consulta</small>`) },
@@ -298,8 +355,9 @@ function openEntity(t, id) {
     onSave: (v) => mutate(async () => {
       const saved = row ? await db.update(t, row.id, v) : await db.insert(t, clean(v));
       await c.after?.(saved);
+      c.trocou?.(row, saved);
     }),
-    onDelete: row ? () => mutate(() => db.remove(t, row.id)) : null,
+    onDelete: row ? () => mutate(async () => { await db.remove(t, row.id); c.trocou?.(row, null); }) : null,
   });
 }
 ACT.new = (el) => openEntity(el.dataset.t);
@@ -774,6 +832,7 @@ function roteirosPg() {
 U.impCRM = null; U.impTab = null; U.impMsg = '';
 const OBS_CALLIBRA = 'Comissão de 30% sobre o lucro de cada venda (receita − custo dos produtos − impostos − frete − outros custos). Os outros 70% do lucro ficam com a Callibra. Venda com prejuízo fica em revisão, sem comissão. Competência combinada com a Callibra.';
 const SQL_CONTEUDO = 'supabase/2026-12-14-conteudo-callibra.sql';
+const SQL_IMAGENS = 'supabase/2026-12-14-imagens-produtos.sql';
 
 async function checarColunas() {
   const ok = await Promise.all([
@@ -781,8 +840,9 @@ async function checarColunas() {
     db.temColunas('fornecedores', ['comissao_base']), db.temColunas('pedidos', CUSTOS),
   ]);
   U.faltaColunas = !ok.every(Boolean);
+  U.faltaImagem = !(await db.temColunas('produtos', ['imagem']));
 }
-ACT.verificarColunas = async () => { await checarColunas(); route(); toast(U.faltaColunas ? 'As colunas novas ainda não existem no banco.' : 'Banco pronto.', U.faltaColunas ? 'err' : 'ok'); };
+ACT.verificarColunas = async () => { await checarColunas(); route(); const falta = U.faltaColunas || U.faltaImagem; toast(falta ? 'As colunas novas ainda não existem no banco.' : 'Banco pronto.', falta ? 'err' : 'ok'); };
 ACT.arqCRM = async (el) => {
   const f = el.files[0]; if (!f) return;
   try { U.impCRM = { arquivo: f.name, ...imp.lerCRM(await imp.lerArquivo(f)) }; U.impMsg = ''; }
@@ -916,6 +976,11 @@ function lancamentos() {
   <div class="cards"><div class="card kpi"><div class="l">Receitas</div><div class="v pos">${brl(rec)}</div></div><div class="card kpi"><div class="l">Despesas</div><div class="v neg">${brl(desp)}</div></div>
     <div class="card kpi"><div class="l">Resultado</div><div class="v ${rec - desp >= 0 ? 'pos' : 'neg'}">${brl(rec - desp)}</div></div></div>${tableHtml('lancamentos', rows)}`;
 }
+function produtosPg() {
+  return html`<div class="head"><div><h1>Produtos</h1><p>Equipamentos de classificação que você vende. Clique no produto para vincular a foto.</p></div></div>
+  ${U.faltaImagem ? html`<div class="card alerta"><b>Para vincular imagens aos produtos</b>, abra o SQL Editor do Supabase e rode o arquivo <code>${SQL_IMAGENS}</code>. Depois clique em <button class="btn sm" data-act="verificarColunas">Já rodei, verificar</button></div>` : ''}
+  ${tableHtml('produtos', S.produtos)}`;
+}
 const simples = (titulo, sub, key) => () => html`<div class="head"><div><h1>${titulo}</h1><p>${sub}</p></div></div>${tableHtml(key, S[key])}`;
 
 // ============================================================
@@ -924,7 +989,7 @@ const simples = (titulo, sub, key) => () => html`<div class="head"><div><h1>${ti
 const PAGES = {
   painel: { l: 'Painel', f: painel }, funil: { l: 'Funil de vendas', f: funil }, clientes: { l: 'Clientes', f: clientesPg },
   mensagens: { l: 'Mensagem inicial', f: mensagensPg }, roteiros: { l: 'Roteiros', f: roteirosPg },
-  produtos: { l: 'Produtos', f: simples('Produtos', 'Equipamentos de classificação que você vende.', 'produtos') },
+  produtos: { l: 'Produtos', f: produtosPg },
   fornecedores: { l: 'Fornecedores', f: simples('Fornecedores', 'Quem fabrica e paga a sua comissão.', 'fornecedores') },
   comissoes: { l: 'Comissões', f: comissoes }, lancamentos: { l: 'Financeiro', f: lancamentos },
   notas: { l: 'Notas fiscais', f: simples('Notas fiscais', 'Controle das notas que você emitiu.', 'notas') }, mei: { l: 'MEI', f: mei },
@@ -947,6 +1012,8 @@ view.addEventListener('click', (e) => {
   ACT[el.dataset.act]?.(el, e);
 });
 view.addEventListener('change', (e) => { const el = e.target.closest('[data-change]'); if (el) ACT[el.dataset.change]?.(el, e); });
+// Foto que não abre (link apagado ou sem permissão): fica marcada na lista.
+view.addEventListener('error', (e) => { if (e.target.matches?.('img.thumb')) { e.target.classList.add('quebrada'); e.target.title = 'A imagem não abre: confira o link'; } }, true);
 view.addEventListener('input', (e) => {
   if (!e.target.matches('[data-filter]')) return;
   const q = e.target.value.toLowerCase();

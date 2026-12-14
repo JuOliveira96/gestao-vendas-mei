@@ -130,4 +130,22 @@ export async function removeWhere(t, col, val) {
   const { error } = await sb.from(t).delete().eq(col, val);
   if (error) throw error;
 }
+// ---------- imagens dos produtos (Storage) ----------
+const BUCKET = 'produtos';
+// Envia a foto (já reduzida) e devolve o endereço público. Na demonstração a foto fica no próprio registro.
+export async function enviarImagem(blob) {
+  if (demo) return await new Promise((ok, err) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = err; fr.readAsDataURL(blob); });
+  const { data: { user } } = await sb.auth.getUser();
+  const caminho = `${user.id}/${crypto.randomUUID()}.jpg`;
+  const { error } = await sb.storage.from(BUCKET).upload(caminho, blob, { contentType: blob.type || 'image/jpeg', cacheControl: '31536000' });
+  if (error) throw error;
+  return sb.storage.from(BUCKET).getPublicUrl(caminho).data.publicUrl;
+}
+// Apaga do Storage uma foto enviada pelo sistema (links externos são ignorados).
+export async function apagarImagem(url) {
+  if (demo || !url) return;
+  const marca = `/storage/v1/object/public/${BUCKET}/`, i = url.indexOf(marca);
+  if (!url.startsWith(CONFIG.SUPABASE_URL) || i < 0) return;
+  await sb.storage.from(BUCKET).remove([decodeURIComponent(url.slice(i + marca.length))]);
+}
 export function resetDemo() { TABLES.forEach((t) => localStorage.removeItem('cv:' + t)); localStorage.removeItem('cv:seeded'); }

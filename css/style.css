@@ -143,3 +143,18 @@ td.ck input, th.ck input { width: auto; }
 .roteiro .bar { margin-bottom: 6px; }
 .roteiro pre { white-space: pre-wrap; font: inherit; font-size: 14px; margin: 0; }
 input[type=file] { width: 100%; }
+
+/* Imagem do produto */
+td.foto { width: 56px; padding-right: 0; }
+.thumb { display: block; width: 44px; height: 44px; border-radius: 6px; object-fit: contain; background: #fff; border: 1px solid var(--line); }
+.thumb.vazio { background: repeating-linear-gradient(45deg, #f4f6f2, #f4f6f2 5px, #eceee9 5px, #eceee9 10px); }
+.form .imgfield { grid-column: 1 / -1; font-size: 13px; }
+.imgfield > span { display: block; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+.imgbox { display: flex; gap: 14px; align-items: flex-start; }
+.imgprev { width: 150px; height: 150px; flex: none; border: 1px dashed var(--line); border-radius: 10px; display: grid; place-items: center; background: #fff; overflow: hidden; }
+.imgprev.drop { border-color: var(--green); background: #eef6ee; }
+.imgprev img { width: 100%; height: 100%; object-fit: contain; }
+.imgctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.imgctl small { flex-basis: 100%; color: var(--muted, #667); }
+.imgctl label.btn { display: inline-block; }
+.thumb.quebrada { background: #fbefcf; border-color: #ecd38f; color: transparent; }
